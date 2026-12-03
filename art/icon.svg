@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="75%">
+      <stop offset="0" stop-color="#3b2a7a"/>
+      <stop offset="1" stop-color="#0c0a1c"/>
+    </radialGradient>
+    <linearGradient id="folder" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd36b"/>
+      <stop offset="1" stop-color="#f29d38"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <!-- A games folder -->
+  <path d="M40 92 a14 14 0 0 1 14 -14 h44 l16 16 h88 a14 14 0 0 1 14 14 v86 a14 14 0 0 1 -14 14 h-148 a14 14 0 0 1 -14 -14 z" fill="url(#folder)"/>
+  <path d="M40 116 h176 v78 a14 14 0 0 1 -14 14 h-148 a14 14 0 0 1 -14 -14 z" fill="#ffc24d"/>
+  <!-- A controller on it -->
+  <rect x="86" y="138" width="84" height="46" rx="23" fill="#2a1f57"/>
+  <path d="M108 150 v22 M97 161 h22" stroke="#ffc24d" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="148" cy="155" r="5.5" fill="#ffc24d"/>
+  <circle cx="160" cy="167" r="5.5" fill="#ffc24d"/>
+  <!-- Coming in: a download arrow -->
+  <circle cx="190" cy="70" r="38" fill="#7c5cff" stroke="#0c0a1c" stroke-width="8"/>
+  <path d="M190 50 v34" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <path d="M175 72 l15 15 15 -15" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,17 @@
+{
+  "name": "heronite-custom-importer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Heronite extension that imports a downloaded game folder into your library. Dev scripts only: the extension itself has no dependencies.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/core.test.mjs",
+    "check": "cargo run --quiet --manifest-path devtools/Cargo.toml -- check extension",
+    "pack": "cargo run --quiet --manifest-path devtools/Cargo.toml -- pack extension dist",
+    "e2e": "cargo test --manifest-path devtools/Cargo.toml"
+  }
+}

@@ -1,0 +1,15 @@
+# Rust build output (devtools), including the heronite-ext-host the e2e tests install
+/devtools/target/
+
+# Packed extension and extension lists
+/dist/
+*.heronite-ext
+
+# Node
+node_modules/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

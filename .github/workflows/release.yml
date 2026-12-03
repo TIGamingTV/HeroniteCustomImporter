@@ -1,0 +1,106 @@
+name: Release
+
+# Push a tag v<version> (v1.0 stands for 1.0.0) matching `version` in
+# extension/extension.toml. The release gets:
+#   custom-importer-<version>.heronite-ext   the package ("Install from file…")
+#   index.json                               an extension list ("Lists…"), whose
+#                                            releases/latest/download address always
+#                                            names the newest package
+#   SHA256SUMS
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)publish, e.g. v1.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: devtools
+          cache-directories: devtools/target/heronite-ext-host
+
+      - name: The tag matches the manifest's version
+        id: version
+        run: |
+          version=$(cargo run --quiet --locked --manifest-path devtools/Cargo.toml -- version extension)
+          tag="${TAG#v}"
+          # v1.0 -> 1.0.0, v1 -> 1.0.0
+          IFS=. read -r major minor patch <<< "$tag"
+          wanted="${major}.${minor:-0}.${patch:-0}"
+          if [ "$wanted" != "$version" ]; then
+            echo "::error::tag $TAG means $wanted, but extension/extension.toml says $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests
+        run: npm test
+
+      - name: End-to-end tests
+        run: cargo test --locked --manifest-path devtools/Cargo.toml
+
+      - name: Pack and write the extension list
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo run --quiet --locked --manifest-path devtools/Cargo.toml -- pack extension dist
+          pkg="dist/custom-importer-${VERSION}.heronite-ext"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/custom-importer-${VERSION}.heronite-ext"
+          cargo run --quiet --locked --manifest-path devtools/Cargo.toml -- index "$pkg" "$url" dist "Custom Importer"
+          (cd dist && sha256sum "custom-importer-${VERSION}.heronite-ext" index.json > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            $0 ~ "^## " v "( |$)" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          cat >> notes.md <<EOF
+
+          ## Install
+
+          - **Extension list** (gets updates): in Heronite, ☰ → Add-ons → Extensions → Lists…, add
+            \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/index.json\`
+          - **File**: download \`custom-importer-${VERSION}.heronite-ext\` below, then ☰ → Add-ons → Extensions → Install from file…
+
+          Needs a Heronite build with extension support (after 2.0.0).
+          EOF
+          cat notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          files=(dist/custom-importer-${VERSION}.heronite-ext dist/index.json dist/SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" "${files[@]}" --title "Custom Importer ${VERSION}" --notes-file notes.md --latest
+          fi

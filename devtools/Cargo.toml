@@ -1,0 +1,21 @@
+[package]
+name = "hci-devtools"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Developer tools for Heronite Custom Importer: checks and packs the extension with Heronite's own code, and runs it end to end in Heronite's real extension sandbox"
+
+# Heronite's extension crates, pinned to the commit the extension was written
+# and tested against. Bump `rev` here and HERONITE_REV in tests/e2e.rs together.
+[dependencies]
+heronite-ext = { git = "https://github.com/RafaelGoulartB/Heronite", rev = "45656dade52ab5dc01501982c810b68049e67e15" }
+heronite-package = { git = "https://github.com/RafaelGoulartB/Heronite", rev = "45656dade52ab5dc01501982c810b68049e67e15" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "hci-devtools"
+path = "src/main.rs"
