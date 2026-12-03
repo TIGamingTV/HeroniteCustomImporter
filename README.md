@@ -192,4 +192,4 @@ Raise `version` in `extension/extension.toml`, add a `CHANGELOG.md` entry, commi
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

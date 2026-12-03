@@ -2,7 +2,7 @@
 name = "hci-devtools"
 version = "1.0.0"
 edition = "2021"
-license = "GPL-3.0-only"
+license = "MIT"
 publish = false
 description = "Developer tools for Heronite Custom Importer: checks and packs the extension with Heronite's own code, and runs it end to end in Heronite's real extension sandbox"
 
