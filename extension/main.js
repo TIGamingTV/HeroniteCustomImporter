@@ -102,7 +102,7 @@ async function update(s, msg, ctx) {
   const action = typeof msg.action === "string" ? msg.action : "";
   const [verb, arg] = action.split(":");
   // The name field's text comes with every click made while it is shown.
-  if (s.step === 1 && typeof msg.values?.title === "string") s.title = msg.values.title;
+  if (s.step === 1 && typeof msg.values?.title === "string") s.title = core.inputText(msg.values.title);
 
   switch (verb) {
     case "scan":
@@ -120,9 +120,13 @@ async function update(s, msg, ctx) {
     case "program":
       return frame(selectProgram(s, index(arg, s.programs)));
     case "titleChanged":
-      // Kept without drawing the step again, which would fight the typing.
-      if (typeof msg.value === "string") s.title = msg.value;
-      return { state: s };
+    case "title":
+      // The step is drawn again with the field holding exactly what was
+      // typed. An answer without a frame would leave the old frame's value
+      // on screen, and Heronite would put that back into the field. ("title"
+      // is what Heronite sends for the field if `onChange` is ever missing.)
+      if (typeof msg.value === "string") s.title = core.inputText(msg.value);
+      return frame(s);
     case "location":
       return frame({ ...s, location: index(arg, s.locations), note: null });
     case "addLocation":
@@ -295,7 +299,8 @@ function selectProgram(s, i, title = "follow") {
   const program = s.programs[i];
   if (!program) return s;
   const suggested = core.suggestTitle(program.rel);
-  const edited = core.displayText(s.title) && s.title !== s.titleSuggested;
+  const typed = core.displayText(s.title);
+  const edited = typed && typed !== s.titleSuggested;
   if (title === "reset" || !edited) s.title = suggested;
   s.titleSuggested = suggested;
   return s;
@@ -611,7 +616,8 @@ function programStep(s) {
       id: "title",
       name: "title",
       label: "Name in your library",
-      value: core.displayText(s.title, 120),
+      // As typed: a cleaned value would count as a change and replace the text.
+      value: core.inputText(s.title),
       placeholder: "The game's name",
       onChange: "titleChanged",
     },

@@ -2,9 +2,9 @@
 
 A running log of what's built, what's in flight, and what's next for **Heronite Custom Importer**.
 
-_Last updated: 2026-12-03_
+_Last updated: 2026-12-04_
 
-## Status: 1.0 released
+## Status: 1.1 released
 
 The extension works end to end on Heronite's extension runtime (tested against Heronite `main` at
 `45656da`, the first commits with general extensions).
@@ -28,6 +28,10 @@ The extension works end to end on Heronite's extension runtime (tested against H
 - [x] Settings: downloads folder, storage locations (named list), after-import action, folder naming.
 - [x] Tooling: Rust `hci-devtools` (check/pack/index with Heronite's own code), e2e tests in the real
       sandbox, Node unit tests, CI and release workflows publishing an extension list (`index.json`).
+
+- [x] Fix: the name field reset what was typed. Heronite writes a frame's `value` that differs from what
+      was last sent back into a text field, so every change is answered with a frame whose field holds
+      exactly what was typed (`core.inputText`, no trimming).
 
 ## Differences from the Playnite version
 

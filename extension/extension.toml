@@ -5,7 +5,7 @@
 api = 1
 id = "custom-importer"
 name = "Custom Importer"
-version = "1.0.0"
+version = "1.1.0"
 author = "TIGamingTV"
 license = "MIT"
 homepage = "https://github.com/TIGamingTV/HeroniteCustomImporter"

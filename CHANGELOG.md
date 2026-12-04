@@ -3,6 +3,11 @@
 All notable changes to Heronite Custom Importer. Versions follow the `version` in
 `extension/extension.toml`; tags are `v<version>` (`v1.0` is `1.0.0`).
 
+## 1.1.0 (2026-12-04)
+
+- Fixed: the game's name could not be edited. What you typed in **Name in your library** was put back to
+  the suggested name a moment later.
+
 ## 1.0.0 (2026-12-03)
 
 First release: the Heronite port of PlayniteCustomImporter.

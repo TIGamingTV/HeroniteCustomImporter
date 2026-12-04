@@ -333,6 +333,21 @@ impl Drop for Rig {
     }
 }
 
+/// The `value` of the name field in a frame, as Heronite would draw it.
+fn title_field(answer: &Answer) -> Option<String> {
+    fn find(node: &Value) -> Option<String> {
+        if node["type"] == "textInput" && node["name"] == "title" {
+            return Some(node["value"].as_str().unwrap_or_default().to_owned());
+        }
+        match node {
+            Value::Array(items) => items.iter().find_map(find),
+            Value::Object(fields) => fields.values().find_map(find),
+            _ => None,
+        }
+    }
+    find(&answer.raw["surface"])
+}
+
 fn write(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
@@ -613,15 +628,35 @@ fn a_typed_name_is_kept_while_programs_change() {
     let scanned = r.open_and_scan();
     let s = r.click(&scanned.state(), "wizard:next").state();
     assert_eq!(s["title"], "SomeGame");
-    // Typing: Heronite sends the field's value; the answer keeps the frame (state only).
-    let typed = r.send(&s, json!({ "action": "titleChanged", "name": "title", "value": "Some Game" }), true);
-    assert!(typed.update.surface.is_none(), "{}", typed.raw);
+    // Typing: Heronite sends the field's value. The answer must be a frame whose
+    // field holds exactly that value, spaces included. A frame left with the
+    // old value makes Heronite put the old name back into the field.
+    let typing = r.send(&s, json!({ "action": "titleChanged", "name": "title", "value": "Some " }), true);
+    assert_eq!(typing.step(), 1);
+    assert_eq!(title_field(&typing).as_deref(), Some("Some "), "{}", typing.raw);
+    let typed = r.send(&typing.state(), json!({ "action": "titleChanged", "name": "title", "value": "Some Game" }), true);
+    assert_eq!(title_field(&typed).as_deref(), Some("Some Game"), "{}", typed.raw);
     assert_eq!(typed.state()["title"], "Some Game");
-    // Another program: the name the user wrote stays.
+    // Another program: the name the user wrote stays, in the field too.
     let editor = typed.index_of("programs", "Editor.exe");
-    let other = r.click(&typed.state(), &format!("program:{editor}"));
+    let other = r.send(&typed.state(), json!({ "action": format!("program:{editor}"), "values": { "title": "Some Game" } }), true);
     assert_eq!(other.state()["title"], "Some Game");
+    assert_eq!(title_field(&other).as_deref(), Some("Some Game"));
     assert_eq!(other.state()["program"], editor);
+    // The name typed is the name the game gets.
+    let s = r.click(&other.state(), "wizard:next").state();
+    let done = r.click(&s, "wizard:finish");
+    assert!(done.closes(), "{}", done.raw);
+    assert_eq!(r.library.added.lock().unwrap()[0].title, "Some Game");
+}
+
+#[test]
+fn an_empty_name_is_refused() {
+    let r = rig("empty-name");
+    r.configure();
+    write(&r.downloads.join("Celeste/Celeste.exe"), b"MZ celeste");
+    let scanned = r.open_and_scan();
+    let other = r.click(&scanned.state(), "wizard:next");
     // An empty name is refused.
     let empty = r.send(&other.state(), json!({ "action": "wizard:next", "values": { "title": "  " } }), true);
     assert_eq!(empty.step(), 1);

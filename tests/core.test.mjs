@@ -12,6 +12,7 @@ import {
   displayText,
   errorText,
   formatSize,
+  inputText,
   isLikelyNonGame,
   isVersionToken,
   joinRel,
@@ -142,6 +143,16 @@ test("displayText removes what Heronite refuses to draw and caps the length", ()
   assert.equal(Array.from(displayText("😀".repeat(10), 5)).length, 5);
   assert.equal(displayText(null), "");
   assert.equal(displayText("  many   spaces  "), "many spaces");
+});
+
+test("inputText keeps what was typed, spaces included, minus what Heronite refuses", () => {
+  // A field's value must be what the user typed, or Heronite types over it.
+  assert.equal(inputText("Hollow "), "Hollow ");
+  assert.equal(inputText("  two  spaces "), "  two  spaces ");
+  assert.equal(inputText("a\u200bb\nc"), "a b c");
+  assert.equal(inputText("x".repeat(5000)).length, 4000);
+  assert.equal(Array.from(inputText("😀".repeat(10), 5)).length, 5);
+  assert.equal(inputText(undefined), "");
 });
 
 test("formatSize and errorText", () => {

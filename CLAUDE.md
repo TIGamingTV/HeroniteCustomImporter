@@ -49,6 +49,9 @@ scene/repacker tags, and fetches its metadata. It is the port of
   across drives into `.heronite-move-<name>.staging` beside the target; its presence means "still moving".
 - **HUI text**: control/invisible characters make Heronite refuse the whole frame. Pass every file-system
   string through `core.displayText` before it reaches a frame; respect the length caps (titles 120, badges 40).
+- **Text fields**: Heronite writes a frame's `value` back into a field when it differs from what the field last
+  sent. So answer every field change with a frame whose `value` is exactly what was typed (`core.inputText`,
+  not `displayText`, which trims). Never answer with `{ state }` only: the old frame's value would come back.
 - **Effects** use snake_case fields (`pick_id`, `on_result`, `delay_ms`, `game_key`).
 - The library reloads after `games.addLocal`; `waitForGame` polls `games.get` before opening the editor or
   fetching metadata.

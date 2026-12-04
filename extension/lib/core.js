@@ -60,6 +60,20 @@ export function displayText(text, max = 120) {
   return `${chars.slice(0, Math.max(0, max - 1)).join("").trimEnd()}…`;
 }
 
+/** The most a text field's `value` may hold (Heronite refuses a longer one). */
+const MAX_INPUT_CHARS = 4000;
+
+/**
+ * What a text field holds, made safe to send back as its `value`: only the
+ * characters Heronite refuses are replaced and the length capped. Spaces are
+ * not trimmed or merged. Heronite writes a `value` that differs from what the
+ * user typed back into the field, so "Hollow " would lose its space while
+ * the user is still typing.
+ */
+export function inputText(text, max = MAX_INPUT_CHARS) {
+  return Array.from(String(text ?? "").replace(INVISIBLE, " ")).slice(0, max).join("");
+}
+
 /** The last part of `rel` ("Games/Hades/Hades.exe" -> "Hades.exe"). */
 export function baseName(rel) {
   const parts = String(rel ?? "").split("/").filter(Boolean);
