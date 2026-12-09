@@ -5,7 +5,7 @@
 api = 1
 id = "custom-importer"
 name = "Custom Importer"
-version = "1.1.0"
+version = "1.2.0"
 author = "TIGamingTV"
 license = "MIT"
 homepage = "https://github.com/TIGamingTV/HeroniteCustomImporter"
@@ -16,14 +16,18 @@ main = "main.js"
 os = ["linux", "windows"]
 
 [permissions.library]
-# "games": to see the game it just added appear, before opening its details.
+# "games": to see the game it just added appear, before opening its details,
+# and to find a game of the library already in a download (games.findByPath).
 read = ["games"]
 create = ["sideload"]
 
+# "program" ("Browse for the program…"): a file pick that grants the folder
+# the program is in (grant = "parent"), so that folder can be moved whole.
 [permissions.files]
 pick = [
   { id = "source", kind = "folder", access = "read+trash", purpose = "Find downloaded games, and send what is left of a download to the trash" },
   { id = "storage", kind = "folder", access = "read-write", purpose = "Move imported games into your storage locations" },
+  { id = "program", kind = "file", access = "read+trash", grant = "parent", purpose = "Import a game from anywhere: the folder of the program you choose is moved to a storage location" },
 ]
 
 [[contributes.commands]]
@@ -47,7 +51,9 @@ command = "import-game"
 key = "source"
 type = "folder"
 label = "Downloads folder"
-help = "Where the importer looks for downloaded games. Leave it empty to choose it the first time you import."
+help = "Where the importer looks for downloaded games. \"Use Downloads\" picks your Downloads folder in one click; left empty, the importer asks the first time."
+# A suggestion, not a value: Settings offers a "Use Downloads" button.
+default = "downloads"
 validate = { mustExist = true }
 
 [[settings]]

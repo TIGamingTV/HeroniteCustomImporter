@@ -14,15 +14,24 @@ import {
   formatSize,
   inputText,
   isLikelyNonGame,
+  isMoveLeftover,
   isVersionToken,
   joinRel,
+  moveFraction,
+  moveProgressText,
   parentRel,
   planImport,
+  planWhole,
   programStem,
   rankPrograms,
   relativeTo,
   safeFolderName,
+  sizeText,
+  spaceText,
   suggestTitle,
+  tallyListing,
+  tooBig,
+  workDirOf,
 } from "../extension/lib/core.js";
 
 test("cleanGameName strips scene tags, versions and separators", () => {
@@ -129,6 +138,10 @@ test("destinationName keeps the folder's name or uses a safe title", () => {
   assert.equal(destinationName("Dl/Hollow.Knight-GOG", "Hollow Knight", "title"), "Hollow Knight");
   assert.equal(destinationName("Dl/X", "Half-Life: Alyx?", "title"), "Half-Life Alyx");
   assert.equal(destinationName("Dl/X", "...", "title"), "X");
+  // A folder granted by "Browse…" has no name the extension knows: the game's.
+  assert.equal(destinationName("", "Hades", "keep"), "Hades");
+  assert.equal(destinationName("", "Hades", "title"), "Hades");
+  assert.equal(destinationName("", "...", "keep"), "");
   assert.equal(safeFolderName("CON"), "CON (game)");
   assert.equal(safeFolderName("nul.txt"), "nul.txt (game)");
   assert.equal(safeFolderName("Game. "), "Game");
@@ -165,4 +178,70 @@ test("formatSize and errorText", () => {
   assert.equal(errorText(new Error("boom\nline two")), "boom line two");
   assert.equal(errorText("plain"), "plain");
   assert.equal(errorText(undefined), "unknown error");
+});
+
+test("planWhole moves the browsed folder whole, and workDirOf is the program's folder", () => {
+  assert.deepEqual(planWhole("Hades.exe"), { gameRel: "", programInGame: "Hades.exe", wrapperRel: null });
+  assert.deepEqual(planWhole("bin/x64/game.exe"), { gameRel: "", programInGame: "bin/x64/game.exe", wrapperRel: null });
+  assert.equal(planWhole(""), null);
+  assert.equal(workDirOf("Hollow Knight", "hollow_knight.exe"), "Hollow Knight");
+  assert.equal(workDirOf("Game", "bin/x64/game.exe"), "Game/bin/x64");
+});
+
+test("isMoveLeftover knows Heronite's journal and staging folder of a copy in progress", () => {
+  assert.ok(isMoveLeftover(".heronite-move-Hades.1a2b-0-3f9c.staging", "Hades"));
+  assert.ok(isMoveLeftover(".heronite-move-Hades.1a2b-0-3f9c.journal", "Hades"));
+  // Heronite 2.1's names, without a tag.
+  assert.ok(isMoveLeftover(".heronite-move-Hades.staging", "Hades"));
+  // Another game whose name starts the same, or something else entirely.
+  assert.ok(!isMoveLeftover(".heronite-move-Hades.II.1a2b-0-3f9c.staging", "Hades"));
+  assert.ok(!isMoveLeftover(".heronite-move-Hades II.1a2b-0-3f9c.staging", "Hades"));
+  assert.ok(!isMoveLeftover("Hades", "Hades"));
+  assert.ok(!isMoveLeftover(".heronite-move-Hades.1a2b-0-3f9c.staging", ""));
+  assert.ok(isMoveLeftover(".heronite-move-Some.Game.1-2-3.staging", "Some.Game"));
+});
+
+test("tallyListing sums files and hands back the folders left to look into", () => {
+  const entries = [
+    { rel: "G/a.bin", name: "a.bin", kind: "file", size: 10 },
+    { rel: "G/d", name: "d", kind: "dir", size: 0 },
+    { rel: "G/d/b.bin", name: "b.bin", kind: "file", size: 5 },
+    { rel: "G/d/e", name: "e", kind: "dir", size: 0 },
+  ];
+  assert.deepEqual(tallyListing(entries, "G", 2, 5000), { bytes: 15, deeper: ["G/d/e"], capped: false });
+  assert.deepEqual(tallyListing(entries, "G", 1, 5000).deeper, ["G/d", "G/d/e"]);
+  // The granted folder itself ("Browse…").
+  assert.deepEqual(tallyListing([{ rel: "x", kind: "dir" }], "", 1, 5000).deeper, ["x"]);
+  assert.equal(tallyListing(entries, "G", 2, 4).capped, true);
+  assert.deepEqual(tallyListing(null, "G", 1, 10), { bytes: 0, deeper: [], capped: false });
+});
+
+test("space and size texts, and when a game does not fit", () => {
+  const GB = 1024 ** 3;
+  assert.equal(spaceText({ free: 210 * GB, total: 1024 * GB }), "210 GB free of 1.0 TB");
+  assert.equal(spaceText({ free: 5 * GB }), "5.0 GB free");
+  assert.equal(spaceText(null), "");
+  assert.equal(sizeText({ bytes: 4 * GB, complete: true }), "4.0 GB");
+  assert.equal(sizeText({ bytes: 4 * GB, complete: false }), "at least 4.0 GB");
+  assert.equal(sizeText(null), "");
+  assert.ok(tooBig({ bytes: 10 * GB, complete: true }, { free: 4 * GB }));
+  assert.ok(tooBig({ bytes: 10 * GB, complete: false }, { free: 4 * GB }));
+  assert.ok(!tooBig({ bytes: 1 * GB, complete: true }, { free: 4 * GB }));
+  assert.ok(!tooBig(null, { free: 4 * GB }));
+  assert.ok(!tooBig({ bytes: 10 * GB }, null));
+});
+
+test("a move's progress as a bar and in words", () => {
+  const MB = 1024 ** 2;
+  const copying = { phase: "copying", bytesDone: 256 * MB, bytesTotal: 1024 * MB, filesDone: 1200, filesTotal: 3400 };
+  assert.equal(moveFraction(copying), 0.25);
+  assert.equal(moveProgressText(copying), "Copying 256 MB of 1.0 GB (1,200 of 3,400 files)");
+  assert.equal(moveFraction({ phase: "scanning", bytesDone: 0, bytesTotal: 0 }), null);
+  assert.equal(moveProgressText({ phase: "scanning" }), "Counting the files to copy…");
+  assert.equal(moveFraction({ phase: "verifying" }), 1);
+  assert.equal(moveProgressText({ phase: "removing" }), "Removing the original…");
+  assert.equal(moveFraction(null), null);
+  assert.equal(moveProgressText(null), "Moving…");
+  // The source grew during the copy: never past the end.
+  assert.equal(moveFraction({ phase: "copying", bytesDone: 12, bytesTotal: 10 }), 1);
 });

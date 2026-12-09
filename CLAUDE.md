@@ -6,9 +6,10 @@ Guidance for AI assistants (and new contributors) working in this repository.
 
 **Heronite Custom Importer** is a general extension for [Heronite](https://github.com/RafaelGoulartB/Heronite)
 (id `custom-importer`). It adds **Import downloaded game…** (Add-game menu, ☰ menu, command palette), a
-3-step wizard that moves the real game folder of a download into a storage location, sends the leftover
-wrapper to the trash, adds the game (installed, starting the chosen program), cleans its name of
-scene/repacker tags, and fetches its metadata. It is the port of
+3-step wizard that moves the real game folder of a download (or the folder of a program the user browsed to)
+into a storage location with a progress bar, sends the leftover wrapper to the trash, adds the game
+(installed, starting the chosen program), cleans its name of scene/repacker tags, and fetches its metadata.
+Version 1.2 needs Heronite 2.2.0 (the API of Heronite#515). It is the port of
 [PlayniteCustomImporter](https://github.com/TIGamingTV/PlayniteCustomImporter) (C#/WPF).
 
 ## Tech stack & constraints
@@ -19,7 +20,8 @@ scene/repacker tags, and fetches its metadata. It is the port of
 - No Node or browser APIs in `extension/`: only standard JS plus `setTimeout`, and the host through
   `ctx.call(op, args)`.
 - The extension never sees an absolute path. Folders are **handles** the user granted (`files.pick` /
-  `folder` settings / `pickFolder` effects); every file op is `(handle, rel)` with `/` separators.
+  `folder` settings / `pickFolder` effects / the `program` pick, a `grant = "parent"` file pick that grants
+  the program's folder); every file op is `(handle, rel)` with `/` separators.
 - Docs: Heronite's `docs/extension/extensions.md`. When docs are thin, the source is the truth:
   `crates/ext/src/{broker,fs_broker,hui,manifest,schema}.rs` of the pinned commit.
 - **Tooling is Rust** (`devtools/`, pinned to a Heronite commit) and Node (unit tests).
@@ -41,12 +43,20 @@ scene/repacker tags, and fetches its metadata. It is the port of
 - **Turn budget**: a surface's JS may run 50 ms between `await`s; a whole wizard step 120 s, host calls
   included. Long work is host calls (not counted per turn). The scan runs after the first frame through a
   `schedule` effect so the wizard opens at once.
-- **Gestures**: `files.moveDir`, `files.trash`, `games.addLocal`, `app.*`, `ui.openSurface` need a user
-  click in *this* request (timers and effect answers carry none). The whole import therefore runs in the
-  Finish click's request.
-- **The pending import**: written to storage before `files.moveDir`, cleared once the game is added. A
-  cross-drive move that outlives the 120 s step is finished on the next open (`checkPending`). Heronite copies
-  across drives into `.heronite-move-<name>.staging` beside the target; its presence means "still moving".
+- **The move** is the `moveDir` effect (Finish's answer): Heronite runs it outside the script, with no time
+  limit, and sends `moveProgress` / `moveDone` messages while the wizard is open. Heronite drops the effect
+  when the answer was not to a click; the `moveCheck:<id>` timer notices that and undoes the import.
+- **Gestures**: `files.trash`, `games.addLocal`, `app.*`, `ui.openSurface`, `files.moveDir` need a user click
+  in *this* request (timers and effect answers, `moveDone` included, carry none). So the import ends with an
+  "Add to library" click (Finish works too) once the game is in place.
+- **The pending import**: written to storage before the move, cleared once the game is added (`version` 2;
+  1.1's `version` 1 is still read). A wizard closed during the move is finished on the next open
+  (`checkPending`). Heronite copies across drives beside the target into
+  `.heronite-move-<name>.<tag>.journal` / `.staging` (`core.isMoveLeftover`); their presence means "still
+  moving". One import at a time while one is pending.
+- **Browsed folders** (`folder.whole`): moved with `srcRel: ""`, nothing trashed, named after the game
+  (Heronite does not tell the folder's name); Heronite revokes the handle once the folder moved.
+- **Library check**: `games.findByPath` on the download (or browsed folder); a hit is refused at Next and Finish.
 - **HUI text**: control/invisible characters make Heronite refuse the whole frame. Pass every file-system
   string through `core.displayText` before it reaches a frame; respect the length caps (titles 120, badges 40).
 - **Text fields**: Heronite writes a frame's `value` back into a field when it differs from what the field last
@@ -58,8 +68,9 @@ scene/repacker tags, and fetches its metadata. It is the port of
 
 ## Conventions
 
-- **Non-destructive by default:** leftovers go to the trash (`files.trash`), never a permanent delete, and an
-  existing destination folder is never overwritten. Preserve both guarantees.
+- **Non-destructive by default:** leftovers go to the trash (`files.trash`), never a permanent delete, an
+  existing destination folder is never overwritten, and a download a library game runs from is not moved.
+  Preserve these guarantees.
 - Comments explain *why*. Match the density and tone of the existing files.
 - User-facing text: plain, short sentences.
 
