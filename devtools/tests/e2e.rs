@@ -7,7 +7,9 @@
 //! `onSurface` payloads, with a user gesture for clicks and none for timers.
 //! Only the library is a stand-in (`FakeLibrary`), so what the extension adds
 //! and asks the app to do can be checked. Folders are real, and so is the move
-//! and the trash.
+//! and the trash. A `moveDir` effect is carried out as Heronite's window does
+//! (`ExtManager::move_dir_for_user`), and its progress and result are sent
+//! back to the wizard without a gesture.
 //!
 //! The host process is built from the Heronite commit pinned in Cargo.toml.
 //! Point `HERONITE_EXT_HOST` at one, or the first test installs it into
@@ -15,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -28,11 +30,11 @@ use heronite_ext::net_broker::MemorySecretBackend;
 use heronite_ext::storage::UndoEntry;
 use heronite_ext::store_sync::{StoreGameEntry, StoreSyncReport};
 use heronite_ext::supervisor::{InvokeOptions, SupervisorConfig};
-use heronite_ext::{ExtManager, Manifest};
+use heronite_ext::{ExtManager, HandleId, Manifest, MoveProgress};
 use serde_json::{json, Value};
 
 /// Must match `rev` in Cargo.toml (checked by `the_pinned_heronite_is_the_one_in_cargo_toml`).
-const HERONITE_REV: &str = "45656dade52ab5dc01501982c810b68049e67e15";
+const HERONITE_REV: &str = "0bb0156b86ef6d25e9b7b0a12316503875a7d47e";
 const HERONITE_GIT: &str = "https://github.com/RafaelGoulartB/Heronite";
 const EXT_ID: &str = "custom-importer";
 const SURFACE: &str = "import";
@@ -95,6 +97,8 @@ fn trashed(name: &str) -> bool {
 struct FakeLibrary {
     added: Mutex<Vec<SideloadSpec>>,
     games: Mutex<BTreeMap<String, GameRecord>>,
+    /// Where each game's program is (what `games.findByPath` looks at).
+    paths: Mutex<BTreeMap<String, PathBuf>>,
     /// `get_game` calls left before an added game shows (the app reloads its library).
     reload_lag: AtomicUsize,
     editor_opened: Mutex<Vec<String>>,
@@ -135,6 +139,9 @@ impl LibraryHost for FakeLibrary {
     fn cover_path(&self, _: &str) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
+    fn find_games_by_path(&self, path: &Path) -> Result<Vec<String>, String> {
+        Ok(self.paths.lock().unwrap().iter().filter(|(_, p)| p.starts_with(path)).map(|(k, _)| k.clone()).collect())
+    }
     fn launch_command(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
@@ -165,6 +172,7 @@ impl LibraryHost for FakeLibrary {
                 ..Default::default()
             },
         );
+        self.paths.lock().unwrap().insert(key.clone(), PathBuf::from(&spec.exe_path));
         added.push(spec);
         Ok(key)
     }
@@ -325,6 +333,89 @@ impl Rig {
     fn kv(&self, key: &str) -> Option<Value> {
         self.manager.broker().context(EXT_ID).unwrap().kv.get(key).unwrap()
     }
+
+    /// Carries out the `moveDir` effects of `answer` as Heronite's window
+    /// does (on a turn the user caused), and gives the messages it would
+    /// send the wizard: the progress reports, then the result.
+    fn run_moves(&self, answer: &Answer) -> Vec<Value> {
+        let mut msgs = Vec::new();
+        for effect in answer.effects() {
+            let HuiEffect::MoveDir { move_id, src_handle, src_rel, dest_handle, dest_name, on_progress, on_done } = effect else {
+                continue;
+            };
+            let mut reports: Vec<MoveProgress> = Vec::new();
+            let res =
+                self.manager.move_dir_for_user(EXT_ID, src_handle, src_rel, dest_handle, dest_name, &AtomicBool::new(false), &mut |p| {
+                    reports.push(p)
+                });
+            if let Some(action) = on_progress {
+                for p in reports {
+                    msgs.push(json!({
+                        "action": action, "moveId": move_id, "phase": serde_json::to_value(p.phase).unwrap(),
+                        "bytesDone": p.bytes_done, "bytesTotal": p.bytes_total, "filesDone": p.files_done, "filesTotal": p.files_total,
+                    }));
+                }
+            }
+            msgs.push(match res {
+                Ok(rel) => json!({ "action": on_done, "moveId": move_id, "ok": true, "rel": rel }),
+                Err(e) => json!({ "action": on_done, "moveId": move_id, "ok": false, "error": e.to_string() }),
+            });
+        }
+        msgs
+    }
+
+    /// Messages that come without a user's click (a move's reports), in
+    /// order; the wizard's last answer.
+    fn deliver(&self, state: &Value, msgs: Vec<Value>) -> Answer {
+        let mut last: Option<Answer> = None;
+        for msg in msgs {
+            let at = last.as_ref().map_or_else(|| state.clone(), Answer::state);
+            let answer = self.send(&at, msg, false);
+            // A stale report is answered with nothing: the state stays.
+            if answer.raw.get("state").is_some() {
+                last = Some(answer);
+            }
+        }
+        last.expect("the wizard answered the move")
+    }
+
+    /// Finish clicked on the Storage step: the move, and the frame that
+    /// says the game is in place.
+    fn finish_and_move(&self, state: &Value) -> Answer {
+        let finish = self.click(state, "wizard:finish");
+        assert!(
+            finish.effects().iter().any(|e| matches!(e, HuiEffect::MoveDir { .. })),
+            "Finish asks Heronite to move the game: {}",
+            finish.raw
+        );
+        assert!(finish.text().contains("Moving"), "{}", finish.text());
+        let msgs = self.run_moves(&finish);
+        let moved = self.deliver(&finish.state(), msgs);
+        assert_eq!(moved.state()["move"]["status"], "moved", "{}", moved.raw);
+        assert!(moved.text().contains("addToLibrary"), "{}", moved.text());
+        moved
+    }
+
+    /// The whole import from the Storage step: Finish, the move, and the
+    /// "Add to library" click.
+    fn import(&self, state: &Value) -> Answer {
+        let moved = self.finish_and_move(state);
+        self.click(&moved.state(), "addToLibrary")
+    }
+
+    /// A game already in the library, its program at `exe`.
+    fn add_library_game(&self, key: &str, title: &str, exe: &Path) {
+        let record = GameRecord {
+            key: key.into(),
+            app_name: key.into(),
+            store: "sideload".into(),
+            title: title.into(),
+            installed: true,
+            ..Default::default()
+        };
+        self.library.games.lock().unwrap().insert(key.into(), record);
+        self.library.paths.lock().unwrap().insert(key.into(), exe.to_path_buf());
+    }
 }
 
 impl Drop for Rig {
@@ -410,7 +501,7 @@ fn a_nested_download_moves_only_the_game_and_trashes_the_rest() {
     assert_eq!(step3.state()["location"], 0, "the only storage location is picked");
     assert!(step3.text().contains("What happens"), "{}", step3.text());
 
-    let done = r.click(&step3.state(), "wizard:finish");
+    let done = r.import(&step3.state());
     assert!(done.closes(), "{}", done.raw);
     let toast = done.raw["effects"][0]["message"].as_str().unwrap().to_owned();
     assert!(toast.contains("Added \"Hollow Knight\"") && toast.contains("trash"), "{toast}");
@@ -429,6 +520,7 @@ fn a_nested_download_moves_only_the_game_and_trashes_the_rest() {
     assert_eq!(added.len(), 1);
     assert_eq!(added[0].title, "Hollow Knight");
     assert_eq!(Path::new(&added[0].exe_path), game.join("hollow_knight.exe"));
+    assert_eq!(added[0].work_dir.as_deref().map(Path::new), Some(game.as_path()), "it starts in the program's folder");
     assert_eq!(*r.library.fetched.lock().unwrap(), ["sideload_1"], "metadata fetched by default");
     assert!(r.kv("pending").is_none(), "nothing left to finish");
     let storage = r.manager.settings(EXT_ID).unwrap().get(&r.manifest.settings, "storage").unwrap().unwrap()[0]["path"].clone();
@@ -451,7 +543,9 @@ fn a_flat_download_moves_whole_trashes_nothing_and_can_open_the_editor() {
     let s = r.click(&s, "wizard:next").state();
     assert_eq!(s["title"], "Celeste");
     let s = r.click(&s, "wizard:next").state();
-    let done = r.click(&s, "wizard:finish");
+    // The wizard's own Finish button also adds the game once it is in place.
+    let moved = r.finish_and_move(&s);
+    let done = r.click(&moved.state(), "wizard:finish");
     assert!(done.closes(), "{}", done.raw);
     let editor = done.effects().iter().find_map(|e| match e {
         HuiEffect::OpenMetadataEditor { game_key } => Some(game_key.clone()),
@@ -496,13 +590,30 @@ fn without_a_users_click_nothing_is_moved() {
     let s = r.click(&scanned.state(), "folder:0").state();
     let s = r.click(&s, "wizard:next").state();
     let s = r.click(&s, "wizard:next").state();
-    // Finish arriving without a gesture (as a timer would): Heronite refuses the move.
-    let refused = r.send(&s, json!({ "action": "wizard:finish" }), false);
-    assert!(!refused.closes());
-    assert!(refused.text().contains("could not be moved"), "{}", refused.text());
+    // Finish arriving without a gesture (as a timer would): Heronite drops
+    // the moveDir effect of such a turn, so it never runs here either.
+    let asked = r.send(&s, json!({ "action": "wizard:finish" }), false);
+    assert!(asked.effects().iter().any(|e| matches!(e, HuiEffect::MoveDir { .. })));
+    let check = asked.effects().iter().find_map(|e| match e {
+        HuiEffect::Schedule { action, .. } if action.starts_with("moveCheck:") => Some(action.clone()),
+        _ => None,
+    });
+    let check = check.expect("a look at the move is scheduled");
+    assert!(r.kv("pending").is_some(), "written down before the move");
+    // The look a few seconds later: nothing moved, nothing copying.
+    let undone = r.send(&asked.state(), json!({ "action": check }), false);
+    assert!(undone.text().contains("did not start"), "{}", undone.text());
+    assert!(undone.state()["move"].is_null());
     assert!(r.downloads.join("Celeste/Celeste.exe").is_file());
     assert!(!r.games.join("Celeste").exists());
     assert!(r.kv("pending").is_none(), "a move that did not happen is not left pending");
+
+    // A game in place cannot be added without a click either: adding needs
+    // one, which the move's own last message does not carry.
+    let moved = r.finish_and_move(&undone.state());
+    let refused = r.send(&moved.state(), json!({ "action": "addToLibrary" }), false);
+    assert!(refused.text().contains("could not be added"), "{}", refused.text());
+    assert!(r.library.added.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -541,7 +652,7 @@ fn with_no_downloads_folder_it_asks_for_one_and_remembers_it() {
     let s = r.send(&s.state(), msg, true);
     assert_eq!(s.state()["location"], 0);
     assert_eq!(r.kv("pickedLocations").unwrap()[0]["handle"], json!(storage));
-    let done = r.click(&s.state(), "wizard:finish");
+    let done = r.import(&s.state());
     assert!(done.closes(), "{}", done.raw);
     assert!(r.games.join("Celeste/Celeste.exe").is_file());
 }
@@ -570,22 +681,88 @@ fn an_import_whose_move_outlived_its_step_is_finished_next_time() {
     assert!(!r.downloads.join("Wrapper-GRP").exists() && trashed("Wrapper-GRP"));
     assert!(r.kv("pending").is_none());
 
-    // Still being copied (Heronite's staging folder is there): it waits.
-    write(&r.games.join(".heronite-move-Other.staging/x"), b"partial");
+    // Still being copied from another drive (Heronite's journal, then its
+    // staging folder, beside the target): it waits.
     let still = json!({
-        "version": 1, "title": "Other", "srcHandle": source, "gameRel": "Other", "wrapperRel": null,
-        "destHandle": storage, "destName": "Other", "programInGame": "o.exe", "locationName": "Games SSD", "startedAt": 1
+        "version": 2, "id": "import-x", "title": "Other", "srcHandle": source, "gameRel": "Other", "wrapperRel": null,
+        "destHandle": storage, "destName": "Other", "programInGame": "o.exe", "locationName": "Games SSD", "whole": false, "startedAt": 1
     });
     r.manager.broker().context(EXT_ID).unwrap().kv.set("pending", &still).unwrap();
+    write(&r.games.join(".heronite-move-Other.1f2e-3-9ab.journal"), b"{}");
+    let opened = r.open();
+    assert!(opened.text().contains("still being copied"), "{}", opened.text());
+    write(&r.games.join(".heronite-move-Other.1f2e-3-9ab.staging/x"), b"partial");
     let opened = r.open();
     assert!(opened.text().contains("still being copied"), "{}", opened.text());
     assert!(r.kv("pending").is_some());
 
+    // Meanwhile no other import starts: it would take the first one's place.
+    write(&r.downloads.join("Celeste/Celeste.exe"), b"MZ celeste");
+    let s = r.send(&opened.state(), json!({ "action": "scan" }), false).state();
+    let s = r.click(&s, "wizard:next").state();
+    let s = r.click(&s, "wizard:next").state();
+    let refused = r.click(&s, "wizard:finish");
+    assert!(refused.effects().is_empty(), "{}", refused.raw);
+    assert!(refused.text().contains("Finish or forget the import of"), "{}", refused.text());
+    assert!(r.downloads.join("Celeste/Celeste.exe").is_file());
+
+    // Another game's copy does not count.
+    std::fs::remove_dir_all(r.games.join(".heronite-move-Other.1f2e-3-9ab.staging")).unwrap();
+    std::fs::remove_file(r.games.join(".heronite-move-Other.1f2e-3-9ab.journal")).unwrap();
+    write(&r.games.join(".heronite-move-Other Game.1f2e-4-9ab.staging/x"), b"partial");
     // Never moved at all: forgotten quietly.
-    std::fs::remove_dir_all(r.games.join(".heronite-move-Other.staging")).unwrap();
     let opened = r.open();
     assert!(!opened.text().contains("Other"), "{}", opened.text());
     assert!(r.kv("pending").is_none());
+}
+
+#[test]
+fn a_wizard_closed_during_the_move_finishes_the_import_next_time() {
+    let r = rig("closed");
+    r.configure();
+    write(&r.downloads.join("Celeste-GRP/Celeste/Celeste.exe"), b"MZ celeste");
+    write(&r.downloads.join("Celeste-GRP/readme.nfo"), b"nfo");
+    let scanned = r.open_and_scan();
+    let s = r.click(&scanned.state(), "wizard:next").state();
+    let s = r.click(&s, "wizard:next").state();
+    let finish = r.click(&s, "wizard:finish");
+    // The move happens, but the wizard was closed: no message reaches it.
+    let msgs = r.run_moves(&finish);
+    assert_eq!(msgs.last().unwrap()["ok"], true, "{msgs:?}");
+    assert!(r.games.join("Celeste/Celeste.exe").is_file());
+
+    let opened = r.open();
+    assert!(opened.text().contains("An import did not finish"), "{}", opened.text());
+    let done = r.click(&opened.state(), "finishPending");
+    assert!(done.closes(), "{}", done.raw);
+    assert_eq!(r.library.added.lock().unwrap()[0].title, "Celeste");
+    assert!(trashed("Celeste-GRP"));
+    assert!(r.kv("pending").is_none());
+}
+
+#[test]
+fn a_failed_move_changes_nothing() {
+    let r = rig("failed");
+    r.configure();
+    write(&r.downloads.join("Celeste/Celeste.exe"), b"MZ celeste");
+    let scanned = r.open_and_scan();
+    let s = r.click(&scanned.state(), "wizard:next").state();
+    let s = r.click(&s, "wizard:next").state();
+    let finish = r.click(&s, "wizard:finish");
+    // Something took the name between Finish and the move.
+    write(&r.games.join("Celeste/save.dat"), b"mine");
+    let msgs = r.run_moves(&finish);
+    let failed = r.deliver(&finish.state(), msgs);
+    assert!(failed.text().contains("could not be moved"), "{}", failed.text());
+    assert!(failed.state()["move"].is_null());
+    assert_eq!(failed.step(), 2);
+    assert!(r.downloads.join("Celeste/Celeste.exe").is_file());
+    assert!(r.games.join("Celeste/save.dat").is_file());
+    assert!(r.kv("pending").is_none());
+    // While it moved, the wizard did not let anything else change.
+    let still = r.click(&finish.state(), "wizard:back");
+    assert_eq!(still.step(), 2);
+    assert_eq!(still.state()["move"]["status"], "moving");
 }
 
 #[test]
@@ -612,7 +789,17 @@ fn a_game_is_moved_between_drives() {
     let s = r.click(&s, "wizard:next").state();
     assert_eq!(s["title"], "Game", "a generic program name: the folder's name");
     let s = r.click(&s, "wizard:next").state();
-    let done = r.click(&s, "wizard:finish");
+    let finish = r.click(&s, "wizard:finish");
+    let msgs = r.run_moves(&finish);
+    // Heronite reports each phase of the copy; the wizard shows them.
+    let phases: Vec<&str> = msgs.iter().filter_map(|m| m["phase"].as_str()).collect();
+    assert!(phases.contains(&"copying") && phases.contains(&"removing"), "{msgs:?}");
+    let copying = msgs.iter().position(|m| m["phase"] == "copying").unwrap();
+    let progress = r.deliver(&finish.state(), msgs[..=copying].to_vec());
+    assert!(progress.text().contains("Copying"), "{}", progress.text());
+    let moved = r.deliver(&progress.state(), msgs[copying + 1..].to_vec());
+    assert_eq!(moved.state()["move"]["status"], "moved");
+    let done = r.click(&moved.state(), "addToLibrary");
     assert!(done.closes(), "{}", done.raw);
     assert!(games.join("Game/start.exe").is_file());
     assert_eq!(std::fs::metadata(games.join("Game/data.pak")).unwrap().len(), 1 << 20);
@@ -645,7 +832,7 @@ fn a_typed_name_is_kept_while_programs_change() {
     assert_eq!(other.state()["program"], editor);
     // The name typed is the name the game gets.
     let s = r.click(&other.state(), "wizard:next").state();
-    let done = r.click(&s, "wizard:finish");
+    let done = r.import(&s);
     assert!(done.closes(), "{}", done.raw);
     assert_eq!(r.library.added.lock().unwrap()[0].title, "Some Game");
 }
@@ -670,4 +857,116 @@ fn a_broken_state_starts_the_wizard_again() {
     let v = r.send(&json!({ "nonsense": true }), json!({ "action": "folder:9" }), true);
     assert_eq!(v.step(), 0);
     assert!(v.effects().iter().any(|e| matches!(e, HuiEffect::Schedule { .. })));
+}
+
+#[test]
+fn a_program_browsed_to_moves_its_whole_folder() {
+    let r = rig("browse");
+    r.configure();
+    // A game outside the downloads folder (another drive, say).
+    let elsewhere = r.downloads.parent().unwrap().join("Elsewhere");
+    write(&elsewhere.join("Hades/Hades.exe"), b"MZ hades");
+    write(&elsewhere.join("Hades/Content/a.pak"), b"pak");
+    write(&elsewhere.join("Hades/x64/HadesVk.exe"), b"MZ vk");
+    let scanned = r.open_and_scan();
+    assert!(scanned.text().contains("browseProgram"), "{}", scanned.text());
+    let asked = r.click(&scanned.state(), "browseProgram");
+    assert!(
+        matches!(asked.effects(), [HuiEffect::PickFile { pick_id, on_result, .. }] if pick_id == "program" && on_result == "programPicked"),
+        "{}",
+        asked.raw
+    );
+    // Heronite grants the program's folder and answers the program inside it.
+    let granted =
+        r.manager.grants(EXT_ID).unwrap().grant_pick(&r.manifest, "program", &elsewhere.join("Hades/Hades.exe"), None, None).unwrap();
+    assert_eq!(granted.rel.as_deref(), Some("Hades.exe"));
+    let msg =
+        json!({ "action": "programPicked", "pickId": "program", "handleId": granted.handle.0, "rel": "Hades.exe", "display": "Hades.exe" });
+    let step2 = r.send(&asked.state(), msg, true);
+    assert_eq!(step2.step(), 1);
+    assert_eq!(step2.state()["programs"][step2.state()["program"].as_u64().unwrap() as usize]["rel"], "Hades.exe");
+    assert_eq!(step2.state()["title"], "Hades");
+    assert_eq!(step2.state()["programs"].as_array().unwrap().len(), 2, "the folder's other programs are offered too");
+
+    let step3 = r.click(&step2.state(), "wizard:next");
+    assert!(step3.text().contains("moved whole"), "{}", step3.text());
+    let moved = r.finish_and_move(&step3.state());
+    let done = r.click(&moved.state(), "addToLibrary");
+    assert!(done.closes(), "{}", done.raw);
+
+    // The whole folder moved, named after the game (Heronite does not tell its name).
+    assert!(r.games.join("Hades/Hades.exe").is_file());
+    assert!(r.games.join("Hades/Content/a.pak").is_file());
+    assert!(!elsewhere.join("Hades").exists());
+    assert!(!trashed("Hades"), "nothing goes to the trash");
+    // Heronite takes the folder's handle back once it moved.
+    assert!(r.manager.grants(EXT_ID).unwrap().handle(&HandleId(granted.handle.0.clone())).is_none());
+    let added = r.library.added.lock().unwrap().clone();
+    assert_eq!(Path::new(&added[0].exe_path), r.games.join("Hades/Hades.exe"));
+}
+
+#[test]
+fn a_program_heronite_will_not_share_says_why() {
+    let r = rig("browse-refused");
+    r.configure();
+    let scanned = r.open_and_scan();
+    let msg = json!({ "action": "programPicked", "pickId": "program", "error": "the file is directly in your home folder" });
+    let refused = r.send(&scanned.state(), msg, true);
+    assert_eq!(refused.step(), 0);
+    assert_eq!(refused.state()["note"]["tone"], "danger");
+    assert!(refused.text().contains("a folder of its own"), "{}", refused.text());
+    // Cancelled: nothing changes.
+    let cancelled = r.send(&scanned.state(), json!({ "action": "programPicked", "cancelled": true }), true);
+    assert!(cancelled.update.surface.is_none());
+}
+
+#[test]
+fn a_download_a_library_game_runs_from_is_not_imported() {
+    let r = rig("duplicate");
+    r.configure();
+    write(&r.downloads.join("Celeste/Celeste.exe"), b"MZ celeste");
+    write(&r.downloads.join("Hades/Hades.exe"), b"MZ hades");
+    r.add_library_game("steam_1", "Celeste", &r.downloads.join("Celeste/Celeste.exe"));
+
+    let scanned = r.open_and_scan();
+    let at = scanned.index_of("folders", "Celeste");
+    assert_eq!(scanned.state()["folders"][at]["inLibrary"], "Celeste");
+    assert!(scanned.text().contains("Already in your library"), "{}", scanned.text());
+    let other = scanned.index_of("folders", "Hades");
+    assert!(scanned.state()["folders"][other]["inLibrary"].is_null());
+
+    let s = r.click(&scanned.state(), &format!("folder:{at}")).state();
+    let refused = r.click(&s, "wizard:next");
+    assert_eq!(refused.step(), 0);
+    assert_eq!(refused.state()["note"]["tone"], "danger");
+    assert!(refused.text().contains("already runs from this folder"), "{}", refused.text());
+    assert!(r.downloads.join("Celeste/Celeste.exe").is_file());
+}
+
+#[test]
+fn the_storage_step_shows_free_space_and_the_games_size() {
+    let r = rig("space");
+    r.configure();
+    // More entries than Heronite lists in one call, some deeper than it lists.
+    let game = r.downloads.join("Big/Big");
+    write(&game.join("Big.exe"), &[1u8; 1000]);
+    for d in 0..51 {
+        for f in 0..100 {
+            write(&game.join(format!("data/{d}/{f}.bin")), &[2u8; 10]);
+        }
+    }
+    write(&game.join("a/b/c/d/e/f/g/h/deep.bin"), &[3u8; 7]);
+    write(&r.downloads.join("Big/readme.nfo"), b"not part of the game");
+    let expected = 1000 + 51 * 100 * 10 + 7;
+
+    let scanned = r.open_and_scan();
+    let s = r.click(&scanned.state(), "wizard:next").state();
+    let step3 = r.click(&s, "wizard:next");
+    let state = step3.state();
+    assert_eq!(state["size"]["bytes"], expected, "{}", state["size"]);
+    assert_eq!(state["size"]["complete"], true);
+    let space = &state["locations"][0]["space"];
+    assert!(space["free"].as_u64().is_some() && space["total"].as_u64().unwrap() > 0, "{space}");
+    assert!(step3.text().contains(" free of "), "{}", step3.text());
+    assert!(step3.text().contains("\"Size\""), "{}", step3.text());
 }

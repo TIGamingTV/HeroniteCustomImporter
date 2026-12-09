@@ -9,8 +9,8 @@ description = "Developer tools for Heronite Custom Importer: checks and packs th
 # Heronite's extension crates, pinned to the commit the extension was written
 # and tested against. Bump `rev` here and HERONITE_REV in tests/e2e.rs together.
 [dependencies]
-heronite-ext = { git = "https://github.com/RafaelGoulartB/Heronite", rev = "45656dade52ab5dc01501982c810b68049e67e15" }
-heronite-package = { git = "https://github.com/RafaelGoulartB/Heronite", rev = "45656dade52ab5dc01501982c810b68049e67e15" }
+heronite-ext = { git = "https://github.com/RafaelGoulartB/Heronite", rev = "0bb0156b86ef6d25e9b7b0a12316503875a7d47e" }
+heronite-package = { git = "https://github.com/RafaelGoulartB/Heronite", rev = "0bb0156b86ef6d25e9b7b0a12316503875a7d47e" }
 serde_json = "1"
 
 [dev-dependencies]
