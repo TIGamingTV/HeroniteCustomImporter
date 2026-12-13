@@ -3,7 +3,7 @@
 All notable changes to Heronite Custom Importer. Versions follow the `version` in
 `extension/extension.toml`; tags are `v<version>` (`v1.0` is `1.0.0`).
 
-## 1.2.0
+## 1.2.0 (2026-12-13)
 
 Needs **Heronite 2.2.0** or newer, which brings the extension features asked for in
 [Heronite#515](https://github.com/RafaelGoulartB/Heronite/issues/515). On Heronite 2.1, stay on 1.1.0.

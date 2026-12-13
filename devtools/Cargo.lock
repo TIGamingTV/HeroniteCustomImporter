@@ -956,8 +956,8 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "heronite-data"
-version = "2.1.0"
-source = "git+https://github.com/RafaelGoulartB/Heronite?rev=0bb0156b86ef6d25e9b7b0a12316503875a7d47e#0bb0156b86ef6d25e9b7b0a12316503875a7d47e"
+version = "2.2.0"
+source = "git+https://github.com/RafaelGoulartB/Heronite?rev=98c02f333db25e9047c0986691f7488964e8949b#98c02f333db25e9047c0986691f7488964e8949b"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -982,8 +982,8 @@ dependencies = [
 
 [[package]]
 name = "heronite-ext"
-version = "2.1.0"
-source = "git+https://github.com/RafaelGoulartB/Heronite?rev=0bb0156b86ef6d25e9b7b0a12316503875a7d47e#0bb0156b86ef6d25e9b7b0a12316503875a7d47e"
+version = "2.2.0"
+source = "git+https://github.com/RafaelGoulartB/Heronite?rev=98c02f333db25e9047c0986691f7488964e8949b#98c02f333db25e9047c0986691f7488964e8949b"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1013,8 +1013,8 @@ dependencies = [
 
 [[package]]
 name = "heronite-ext-runtime"
-version = "2.1.0"
-source = "git+https://github.com/RafaelGoulartB/Heronite?rev=0bb0156b86ef6d25e9b7b0a12316503875a7d47e#0bb0156b86ef6d25e9b7b0a12316503875a7d47e"
+version = "2.2.0"
+source = "git+https://github.com/RafaelGoulartB/Heronite?rev=98c02f333db25e9047c0986691f7488964e8949b#98c02f333db25e9047c0986691f7488964e8949b"
 dependencies = [
  "dom_query",
  "log",
@@ -1027,16 +1027,16 @@ dependencies = [
 
 [[package]]
 name = "heronite-i18n"
-version = "2.1.0"
-source = "git+https://github.com/RafaelGoulartB/Heronite?rev=0bb0156b86ef6d25e9b7b0a12316503875a7d47e#0bb0156b86ef6d25e9b7b0a12316503875a7d47e"
+version = "2.2.0"
+source = "git+https://github.com/RafaelGoulartB/Heronite?rev=98c02f333db25e9047c0986691f7488964e8949b#98c02f333db25e9047c0986691f7488964e8949b"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "heronite-images"
-version = "2.1.0"
-source = "git+https://github.com/RafaelGoulartB/Heronite?rev=0bb0156b86ef6d25e9b7b0a12316503875a7d47e#0bb0156b86ef6d25e9b7b0a12316503875a7d47e"
+version = "2.2.0"
+source = "git+https://github.com/RafaelGoulartB/Heronite?rev=98c02f333db25e9047c0986691f7488964e8949b#98c02f333db25e9047c0986691f7488964e8949b"
 dependencies = [
  "avif-parse",
  "fast_image_resize",
@@ -1052,8 +1052,8 @@ dependencies = [
 
 [[package]]
 name = "heronite-package"
-version = "2.1.0"
-source = "git+https://github.com/RafaelGoulartB/Heronite?rev=0bb0156b86ef6d25e9b7b0a12316503875a7d47e#0bb0156b86ef6d25e9b7b0a12316503875a7d47e"
+version = "2.2.0"
+source = "git+https://github.com/RafaelGoulartB/Heronite?rev=98c02f333db25e9047c0986691f7488964e8949b#98c02f333db25e9047c0986691f7488964e8949b"
 dependencies = [
  "anyhow",
  "heronite-data",
@@ -1069,8 +1069,8 @@ dependencies = [
 
 [[package]]
 name = "heronite-platform"
-version = "2.1.0"
-source = "git+https://github.com/RafaelGoulartB/Heronite?rev=0bb0156b86ef6d25e9b7b0a12316503875a7d47e#0bb0156b86ef6d25e9b7b0a12316503875a7d47e"
+version = "2.2.0"
+source = "git+https://github.com/RafaelGoulartB/Heronite?rev=98c02f333db25e9047c0986691f7488964e8949b#98c02f333db25e9047c0986691f7488964e8949b"
 dependencies = [
  "ashpd",
  "dirs",

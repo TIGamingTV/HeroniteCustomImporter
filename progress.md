@@ -2,13 +2,13 @@
 
 A running log of what's built, what's in flight, and what's next for **Heronite Custom Importer**.
 
-_Last updated: 2026-12-09_
+_Last updated: 2026-12-13_
 
-## Status: 1.2 ready, waiting for Heronite 2.2.0
+## Status: 1.2 released
 
 1.2.0 uses the extension API added for [Heronite#515](https://github.com/RafaelGoulartB/Heronite/issues/515)
-(Heronite PRs #530 and #532). It is tested end to end against Heronite `main` at `0bb0156` and is released
-together with Heronite 2.2.0. 1.1.0 stays the version for Heronite 2.1.
+(Heronite PRs #530 and #532) and needs Heronite 2.2.0. It is tested end to end against Heronite `v2.2.0`
+(`98c02f3`). 1.1.0 stays the version for Heronite 2.1.
 
 ## Done
 
@@ -63,8 +63,6 @@ together with Heronite 2.2.0. 1.1.0 stays the version for Heronite 2.1.
 
 - [ ] Submit to Heronite's own list ([heronite-addons](https://github.com/RafaelGoulartB/heronite-addons)) once
       it carries extensions.
-- [ ] When Heronite 2.2.0 is out: pin `devtools` to its tag (or the release commit) instead of `0bb0156`,
-      merge, and tag `v1.2.0`.
 - [ ] Ask Heronite for a way to finish an import without the extra click (a `moveDir` result that may add
       the game), and for the granted folder's name in a `grant = "parent"` pick's answer.
 - [ ] Optional: import several downloads in one go.

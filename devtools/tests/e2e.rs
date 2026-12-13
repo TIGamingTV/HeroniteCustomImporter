@@ -34,7 +34,7 @@ use heronite_ext::{ExtManager, HandleId, Manifest, MoveProgress};
 use serde_json::{json, Value};
 
 /// Must match `rev` in Cargo.toml (checked by `the_pinned_heronite_is_the_one_in_cargo_toml`).
-const HERONITE_REV: &str = "0bb0156b86ef6d25e9b7b0a12316503875a7d47e";
+const HERONITE_REV: &str = "98c02f333db25e9047c0986691f7488964e8949b";
 const HERONITE_GIT: &str = "https://github.com/RafaelGoulartB/Heronite";
 const EXT_ID: &str = "custom-importer";
 const SURFACE: &str = "import";
