@@ -227,6 +227,124 @@ export function planImport(downloadRel, programRel) {
 }
 
 /**
+ * What an import moves when the user chose the program with "Browse…":
+ * Heronite granted the folder the program sits in, and that folder is the
+ * game. It is moved whole (`gameRel` "" is the granted folder itself), and
+ * nothing is thrown away. Null when there is no program.
+ */
+export function planWhole(programRel) {
+  const program = joinRel(programRel);
+  if (!program) return null;
+  return { gameRel: "", programInGame: program, wrapperRel: null };
+}
+
+/**
+ * The folder a game starts in, inside its storage location: the program's
+ * own folder, as Playnite's "add an .exe" does (many games look for their
+ * data beside the program).
+ */
+export function workDirOf(destName, programInGame) {
+  return joinRel(destName, parentRel(programInGame));
+}
+
+/**
+ * Whether `name`, in a storage location, is what Heronite leaves beside a
+ * folder it is still copying there from another drive:
+ * `.heronite-move-<name>.<tag>.journal` and `.heronite-move-<name>.<tag>.staging`
+ * (`<tag>` is hex `process-move-time`). Heronite 2.1 named them without the tag.
+ */
+export function isMoveLeftover(name, destName) {
+  const n = String(name ?? "");
+  const prefix = `.heronite-move-${String(destName ?? "")}`;
+  if (!destName || !n.startsWith(prefix)) return false;
+  return /^(\.[0-9a-f]+-[0-9a-f]+-[0-9a-f]+)?\.(journal|staging)$/.test(n.slice(prefix.length));
+}
+
+/**
+ * What one `files.list` of `rel` (`depth` levels, at most `cap` entries)
+ * tells of the folder's size: the bytes of the files it listed, the folders
+ * at its last level (they may hold more, so they are listed next), and
+ * whether Heronite cut the listing at `cap` (then not everything was seen).
+ */
+export function tallyListing(entries, rel, depth, cap) {
+  const list = Array.isArray(entries) ? entries : [];
+  let bytes = 0;
+  const deeper = [];
+  for (const e of list) {
+    if (!e || typeof e.rel !== "string") continue;
+    if (e.kind === "file") {
+      const size = Number(e.size);
+      if (Number.isFinite(size) && size > 0) bytes += size;
+    } else if (e.kind === "dir") {
+      const inside = relativeTo(rel, e.rel);
+      if (inside && inside.split("/").length >= depth) deeper.push(e.rel);
+    }
+  }
+  return { bytes, deeper, capped: list.length >= cap };
+}
+
+/** A storage location's room, as people read it ("210 GB free of 1.0 TB"); "" when unknown. */
+export function spaceText(space) {
+  const free = Number(space?.free);
+  const total = Number(space?.total);
+  if (!Number.isFinite(free) || free < 0) return "";
+  if (!Number.isFinite(total) || total <= 0) return `${formatSize(free)} free`;
+  return `${formatSize(free)} free of ${formatSize(total)}`;
+}
+
+/**
+ * Whether a game of `size` bytes ({ bytes, complete }) is known not to fit
+ * in `space` ({ free }). An unknown size or space never says no, and a
+ * partly measured game only when what was measured already does not fit.
+ */
+export function tooBig(size, space) {
+  const bytes = Number(size?.bytes);
+  const free = Number(space?.free);
+  if (!Number.isFinite(bytes) || !Number.isFinite(free) || bytes <= 0) return false;
+  return bytes > free;
+}
+
+/** A game's measured size ("4.2 GB", "at least 4.2 GB" when Heronite could not list everything). */
+export function sizeText(size) {
+  const bytes = Number(size?.bytes);
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  const text = formatSize(bytes);
+  return size?.complete === false ? `at least ${text}` : text;
+}
+
+/** How far a move is, from 0 to 1; null while that cannot be told (counting files, a rename). */
+export function moveFraction(progress) {
+  const done = Number(progress?.bytesDone);
+  const total = Number(progress?.bytesTotal);
+  const phase = progress?.phase;
+  if (phase === "verifying" || phase === "removing") return 1;
+  if (phase !== "copying" || !Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return null;
+  return Math.max(0, Math.min(1, done / total));
+}
+
+/** What a move is doing, in a few words, from Heronite's progress messages. */
+export function moveProgressText(progress) {
+  const p = progress ?? {};
+  // Grouped by hand: QuickJS's toLocaleString does not group digits.
+  const count = (n) => String(Math.max(0, Math.round(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  switch (p.phase) {
+    case "scanning":
+      return "Counting the files to copy…";
+    case "copying": {
+      const total = Number(p.bytesTotal) || 0;
+      const files = Number(p.filesTotal) > 0 ? ` (${count(p.filesDone)} of ${count(p.filesTotal)} files)` : "";
+      return total > 0 ? `Copying ${formatSize(p.bytesDone)} of ${formatSize(total)}${files}` : "Copying…";
+    }
+    case "verifying":
+      return "Checking the copy…";
+    case "removing":
+      return "Removing the original…";
+    default:
+      return "Moving…";
+  }
+}
+
+/**
  * A safe folder name made from `text`: characters no file system takes
  * replaced, no trailing dots or spaces, no name Windows reserves. "" when
  * nothing usable is left.
@@ -243,11 +361,12 @@ export function safeFolderName(text) {
  * The name the game's folder gets in the storage location: the folder's own
  * name ("keep", what the Playnite version did), or the game's title
  * ("title"), falling back to the folder's name when the title makes no
- * usable folder name.
+ * usable folder name. A folder granted by "Browse…" (`gameRel` "") has no
+ * name Heronite tells an extension, so it is named after the game.
  */
 export function destinationName(gameRel, title, mode) {
   const own = baseName(gameRel);
-  if (mode === "title") return safeFolderName(title) || own;
+  if (mode === "title" || !own) return safeFolderName(title) || own;
   return own;
 }
 

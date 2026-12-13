@@ -88,7 +88,7 @@ jobs:
             \`https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/index.json\`
           - **File**: download \`custom-importer-${VERSION}.heronite-ext\` below, then ☰ → Add-ons → Extensions → Install from file…
 
-          Needs a Heronite build with extension support (after 2.0.0).
+          Needs Heronite 2.2.0 or newer (on Heronite 2.1, use Custom Importer 1.1.0).
           EOF
           cat notes.md
 

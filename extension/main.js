@@ -2,21 +2,27 @@
 // Heronite game in three steps.
 //
 //   1. Download  pick the game's folder among the downloads folder's folders
-//                that hold a program.
+//                that hold a program, or browse to the game's program
+//                anywhere ("Browse for the program…").
 //   2. Program   pick the program that starts it, and the game's name.
-//   3. Storage   pick where it goes. Finish moves the folder that holds the
-//                program there, sends what is left of the download to the
-//                trash, adds the game, and fetches its details.
+//   3. Storage   pick where it goes (with each location's free space).
+//                Finish moves the folder that holds the program there, with
+//                its progress shown. One more click then adds the game,
+//                sends what is left of the download to the trash, and
+//                fetches its details.
 //
-// Heronite never hands an extension a path: the downloads folder and the
-// storage locations are folders the user granted (handles), and every file
-// operation is relative to one of them (lib/core.js).
+// Heronite never hands an extension a path: the downloads folder, the
+// storage locations and a browsed program's folder are folders the user
+// granted (handles), and every file operation is relative to one of them
+// (lib/core.js).
 //
-// A move between drives copies every file, and a step of a wizard may take
-// at most 120 s (Heronite's "Limits"). The import is written down before the
-// move ("pending" in storage) and crossed off once the game is added, so an
-// import whose move outlived its step is finished the next time the wizard
-// opens.
+// The move is Heronite's `moveDir` effect: it runs outside the script, with
+// no time limit, and tells the wizard how far it is. Its last message comes
+// without a user's click, and adding a game, the trash and fetching metadata
+// need one, hence the "Add to library" click once the game is in place.
+// The import is written down before the move ("pending" in storage) and
+// crossed off once the game is added, so an import whose wizard was closed
+// during the move is finished the next time the wizard opens.
 
 import * as core from "./lib/core.js";
 
@@ -25,17 +31,32 @@ const COMMAND = "import-game";
 
 /** Folders of the downloads folder looked into, newest first. */
 const MAX_FOLDERS = 200;
+/** How deep inside a download the scan looks for a program. */
+const SCAN_DEPTH = 6;
+/** How deep, and how many, programs are looked for in the picked download (Heronite's most). */
+const PROGRAM_DEPTH = 8;
+const PROGRAM_RESULTS = 1000;
 /** Programs offered for one game. */
-const MAX_PROGRAMS = 100;
-/** How deep inside a download a program is looked for (Heronite's most). */
-const PROGRAM_DEPTH = 4;
+const MAX_PROGRAMS = 200;
 /** Folders picked in the wizard (not in Settings) remembered as storage locations. */
 const MAX_PICKED_LOCATIONS = 8;
 /** How long to wait for the library to show a game just added. */
 const WAIT_FOR_GAME_MS = 10_000;
+/** Measuring a game: Heronite lists at most 6 levels and 5,000 entries per call. */
+const SIZE_DEPTH = 6;
+const LIST_CAP = 5000;
+const MAX_SIZE_CALLS = 2000;
+/**
+ * When a move that never reported anything is looked at. Heronite starts a
+ * move right after the answer that asks for it (and reports or finishes a
+ * rename at once), unless the answer was not to a click: then it drops it.
+ */
+const MOVE_CHECK_MS = 5000;
 
 const AFTER_IMPORT = new Set(["fetch", "editor", "nothing"]);
 const FOLDER_NAMES = new Set(["keep", "title"]);
+/** What the wizard still answers while a move is under way. */
+const DURING_MOVE = new Set(["moveProgress", "moveDone", "moveCheck", "addToLibrary", "wizard"]);
 
 const STEPS = [
   { id: "download", title: "Download" },
@@ -83,9 +104,11 @@ function initialState() {
     titleSuggested: "",
     locations: [],
     location: -1,
+    size: null,
     after: "fetch",
     folderMode: "keep",
     pending: null,
+    move: null,
     note: null,
   };
 }
@@ -101,6 +124,9 @@ async function open(ctx) {
 async function update(s, msg, ctx) {
   const action = typeof msg.action === "string" ? msg.action : "";
   const [verb, arg] = action.split(":");
+  // While a move is under way the wizard shows only it: the folder, the
+  // program and the location it was started with must stay as they are.
+  if (s.move && !DURING_MOVE.has(verb)) return frame(s);
   // The name field's text comes with every click made while it is shown.
   if (s.step === 1 && typeof msg.values?.title === "string") s.title = core.inputText(msg.values.title);
 
@@ -115,6 +141,11 @@ async function update(s, msg, ctx) {
       return { effects: [{ effect: "pickFolder", pick_id: "source", on_result: "sourcePicked" }] };
     case "sourcePicked":
       return await sourcePicked(s, msg, ctx);
+    case "browseProgram":
+      // With a frame: on the Program step it keeps the name being typed.
+      return { ...frame({ ...s, note: null }), effects: [{ effect: "pickFile", pick_id: "program", on_result: "programPicked" }] };
+    case "programPicked":
+      return await programPicked(s, msg, ctx);
     case "folder":
       return frame(selectFolder(s, index(arg, s.folders)));
     case "program":
@@ -135,6 +166,14 @@ async function update(s, msg, ctx) {
       return await locationPicked(s, msg, ctx);
     case "wizard":
       return await wizard(s, arg, msg, ctx);
+    case "moveProgress":
+      return moveProgress(s, msg);
+    case "moveDone":
+      return await moveDone(s, msg, ctx);
+    case "moveCheck":
+      return await moveCheck(s, action.slice("moveCheck:".length), ctx);
+    case "addToLibrary":
+      return await addToLibrary(s, ctx);
     case "checkPending":
       s.note = null;
       await checkPending(s, ctx);
@@ -152,6 +191,12 @@ async function update(s, msg, ctx) {
 }
 
 async function wizard(s, move, msg, ctx) {
+  if (s.move) {
+    // Finish once the game is in place is "Add to library"; anything else
+    // waits for the move.
+    if (move === "finish" && s.move.status === "moved") return await addToLibrary(s, ctx);
+    return frame(s);
+  }
   s.note = null;
   if (move === "back") {
     const to = Number.isInteger(msg.step) ? msg.step : s.step - 1;
@@ -160,7 +205,10 @@ async function wizard(s, move, msg, ctx) {
   }
   if (move === "next") {
     if (s.step === 0) {
-      if (!s.folders[s.folder]) return frame({ ...s, note: warning("Pick the folder of the game you downloaded.") });
+      const folder = s.folders[s.folder];
+      if (!folder) return frame({ ...s, note: warning("Pick the folder of the game you downloaded.") });
+      const owner = await libraryGameIn(ctx, folder.handle, folder.rel);
+      if (owner) return frame({ ...s, note: danger(inLibraryText(owner)) });
       await loadPrograms(s, ctx);
       s.step = 1;
       return frame(s);
@@ -168,6 +216,8 @@ async function wizard(s, move, msg, ctx) {
     if (s.step === 1) {
       if (!s.programs[s.program]) return frame({ ...s, note: warning("Pick the program that starts the game.") });
       if (!core.displayText(s.title)) return frame({ ...s, note: warning("Give the game a name.") });
+      await measureGame(s, ctx);
+      await refreshSpace(s, ctx);
       s.step = 2;
       return frame(s);
     }
@@ -179,7 +229,7 @@ async function wizard(s, move, msg, ctx) {
 
 /** The wizard showing "Looking for games…", and a scan right after. */
 function scanSoon(s) {
-  const next = { ...s, scanning: true, folders: [], folder: -1, programs: [], program: -1 };
+  const next = { ...s, scanning: true, folders: [], folder: -1, programs: [], program: -1, size: null };
   return { ...frame(next), effects: [{ effect: "schedule", delay_ms: 100, action: "scan" }] };
 }
 
@@ -229,6 +279,7 @@ async function scan(s, ctx) {
   s.folder = -1;
   s.programs = [];
   s.program = -1;
+  s.size = null;
   if (!s.source) return;
   let entries;
   try {
@@ -245,7 +296,7 @@ async function scan(s, ctx) {
   for (const dir of dirs) {
     let found;
     try {
-      found = await ctx.call("files.findPrograms", { handle: s.source.handle, rel: dir.rel, depth: PROGRAM_DEPTH });
+      found = await ctx.call("files.findPrograms", { handle: s.source.handle, rel: dir.rel, depth: SCAN_DEPTH });
     } catch (e) {
       await log(ctx, "debug", `skipping ${dir.rel}: ${core.errorText(e)}`);
       continue;
@@ -253,32 +304,39 @@ async function scan(s, ctx) {
     const programs = core.rankPrograms(found);
     if (programs.length === 0) continue;
     const first = programs[0];
+    const owner = await libraryGameIn(ctx, s.source.handle, dir.rel);
     s.folders.push({
+      handle: s.source.handle,
       rel: dir.rel,
       name: core.displayText(dir.name, 100) || "(folder)",
       count: programs.length,
       sample: core.displayText(core.relativeTo(dir.rel, first.rel) ?? first.name, 100),
+      inLibrary: owner ? owner.title : null,
     });
   }
   if (s.folders.length > 0) s.folder = 0;
 }
 
-async function loadPrograms(s, ctx) {
+async function loadPrograms(s, ctx, preferred) {
   const folder = s.folders[s.folder];
   let found = [];
   try {
-    found = await ctx.call("files.findPrograms", { handle: s.source.handle, rel: folder.rel, depth: PROGRAM_DEPTH });
+    found = await ctx.call("files.findPrograms", { handle: folder.handle, rel: folder.rel, depth: PROGRAM_DEPTH, max: PROGRAM_RESULTS });
   } catch (e) {
     s.note = danger(`Heronite could not look inside "${folder.name}" (${core.errorText(e)}).`);
   }
   // Back on the folder of last time: the program and name picked for it stay.
-  const sameFolder = s.programsOf === folder.rel;
-  const previous = sameFolder ? s.programs[s.program]?.rel : undefined;
+  const of = `${folder.handle}|${folder.rel}`;
+  const sameFolder = s.programsOf === of;
+  const previous = preferred?.rel ?? (sameFolder ? s.programs[s.program]?.rel : undefined);
   s.programs = core
     .rankPrograms(found)
     .slice(0, MAX_PROGRAMS)
     .map((p) => ({ rel: p.rel, name: String(p.name ?? core.baseName(p.rel)), size: Number(p.size) || 0 }));
-  s.programsOf = folder.rel;
+  // The program the user browsed to is offered even when Heronite would not
+  // call it a program (a script without the executable bit, say).
+  if (preferred && !s.programs.some((p) => p.rel === preferred.rel)) s.programs.unshift(preferred);
+  s.programsOf = of;
   const at = previous === undefined ? -1 : s.programs.findIndex((p) => p.rel === previous);
   selectProgram(s, at >= 0 ? at : s.programs.length ? 0 : -1, sameFolder ? "follow" : "reset");
 }
@@ -316,6 +374,48 @@ async function sourcePicked(s, msg, ctx) {
   return scanSoon({ ...s, step: 0, source: { handle: msg.handleId, label }, note: null });
 }
 
+/**
+ * "Browse for the program…": Heronite granted the folder the chosen program
+ * is in (`grant = "parent"`), and `rel` is the program in it. That folder
+ * becomes the download, to be moved whole, and the wizard goes on to the
+ * Program step with the program picked.
+ */
+async function programPicked(s, msg, ctx) {
+  if (msg.cancelled) return {};
+  const rel = typeof msg.rel === "string" ? core.joinRel(msg.rel) : "";
+  if (msg.error || typeof msg.handleId !== "string" || !rel) {
+    return frame({
+      ...s,
+      note: danger(
+        `That program cannot be used: ${core.errorText(msg.error ?? "no program")}. Heronite shares the whole folder a program is in, so the game must be in a folder of its own (not right in Downloads or your home folder).`,
+      ),
+    });
+  }
+  const program = core.displayText(msg.display, 80) || core.baseName(rel);
+  const owner = await libraryGameIn(ctx, msg.handleId, "");
+  if (owner) return frame({ ...s, note: danger(inLibraryText(owner)) });
+  let size = 0;
+  try {
+    size = Number((await ctx.call("files.stat", { handle: msg.handleId, rel }))?.size) || 0;
+  } catch {
+    // Only shown beside the program.
+  }
+  // The same folder browsed to again replaces its entry.
+  const folders = s.folders.filter((f) => !(f.whole && f.handle === msg.handleId));
+  folders.unshift({
+    handle: msg.handleId,
+    rel: "",
+    whole: true,
+    name: core.displayText(`The folder of "${program}"`, 100),
+    count: 1,
+    sample: core.displayText(rel, 100),
+    inLibrary: null,
+  });
+  const next = { ...s, folders, folder: 0, note: null, step: 1, size: null };
+  await loadPrograms(next, ctx, { rel, name: core.baseName(rel), size });
+  return frame(next);
+}
+
 async function locationPicked(s, msg, ctx) {
   if (msg.cancelled) return {};
   if (msg.error || typeof msg.handleId !== "string") {
@@ -331,12 +431,88 @@ async function locationPicked(s, msg, ctx) {
     const kept = [{ handle: msg.handleId, name }, ...(Array.isArray(picked) ? picked : []).filter((p) => p?.handle !== msg.handleId)];
     await ctx.call("storage.set", { key: "pickedLocations", value: kept.slice(0, MAX_PICKED_LOCATIONS) });
   }
-  return frame({ ...s, locations, location: at, note: null });
+  const next = { ...s, locations, location: at, note: null };
+  await refreshSpace(next, ctx);
+  return frame(next);
+}
+
+/** What the import of the picked folder and program moves and keeps. */
+function planOf(s) {
+  const folder = s.folders[s.folder];
+  const program = s.programs[s.program];
+  if (!folder || !program) return null;
+  return folder.whole ? core.planWhole(program.rel) : core.planImport(folder.rel, program.rel);
+}
+
+/** How big the game's folder is (`s.size`), measured once per folder. */
+async function measureGame(s, ctx) {
+  const folder = s.folders[s.folder];
+  const plan = planOf(s);
+  if (!folder || !plan) return;
+  const of = `${folder.handle}|${plan.gameRel}`;
+  if (s.size?.of === of) return;
+  s.size = { of, ...(await folderSize(ctx, folder.handle, plan.gameRel)) };
+}
+
+/**
+ * The bytes of the files under `(handle, rel)`. Heronite lists at most
+ * SIZE_DEPTH levels and LIST_CAP entries a call: the folders at the last
+ * level are listed next, and a listing that was cut is done again one level
+ * at a time. `complete` is false when not everything could be listed.
+ */
+async function folderSize(ctx, handle, rel) {
+  let bytes = 0;
+  let complete = true;
+  let calls = 0;
+  const queue = [{ rel, depth: SIZE_DEPTH }];
+  while (queue.length > 0) {
+    if (calls >= MAX_SIZE_CALLS) return { bytes, complete: false };
+    const at = queue.shift();
+    calls += 1;
+    let entries;
+    try {
+      entries = await ctx.call("files.list", { handle, rel: at.rel, depth: at.depth, max: LIST_CAP });
+    } catch (e) {
+      await log(ctx, "debug", `measuring ${at.rel || "the folder"}: ${core.errorText(e)}`);
+      complete = false;
+      continue;
+    }
+    const tally = core.tallyListing(entries, at.rel, at.depth, LIST_CAP);
+    if (tally.capped && at.depth > 1) {
+      queue.unshift({ rel: at.rel, depth: 1 });
+      continue;
+    }
+    if (tally.capped) complete = false;
+    bytes += tally.bytes;
+    for (const dir of tally.deeper) queue.push({ rel: dir, depth: SIZE_DEPTH });
+  }
+  return { bytes, complete };
+}
+
+/** The free space of each storage location (`l.space`, null when Heronite cannot tell). */
+async function refreshSpace(s, ctx) {
+  const locations = [];
+  for (const l of s.locations) {
+    let space = null;
+    try {
+      const got = await ctx.call("files.space", { handle: l.handle });
+      if (Number.isFinite(Number(got?.free))) space = { free: Number(got.free), total: Number(got.total) || 0 };
+    } catch (e) {
+      await log(ctx, "debug", `free space of ${l.name}: ${core.errorText(e)}`);
+    }
+    locations.push({ ...l, space });
+  }
+  s.locations = locations;
 }
 
 // ---------------------------------------------------------------------------
 // The import.
 
+/**
+ * Finish: checks what can be checked, writes the import down, and asks
+ * Heronite to move the game's folder (`moveDir`). The wizard then shows the
+ * move until it is done.
+ */
 async function runImport(s, ctx) {
   const folder = s.folders[s.folder];
   const program = s.programs[s.program];
@@ -345,10 +521,20 @@ async function runImport(s, ctx) {
   if (!location) return frame({ ...s, note: warning("Pick where the game goes.") });
   const title = core.displayText(s.title, 120);
   if (!title) return frame({ ...s, step: 1, note: warning("Give the game a name.") });
-  const plan = core.planImport(folder.rel, program.rel);
+  const plan = planOf(s);
   if (!plan) return frame({ ...s, step: 1, note: danger("That program is not inside the folder you picked.") });
   const destName = core.destinationName(plan.gameRel, title, s.folderMode);
   if (!destName) return frame({ ...s, note: danger("The game's folder has a name Heronite cannot use.") });
+
+  // One import at a time: a second one would take the place of the first's record.
+  await checkPending(s, ctx);
+  if (s.pending) {
+    return frame({ ...s, note: warning(`Finish or forget the import of "${s.pending.title}" first (below).`) });
+  }
+  // A game of the library in the download would stop working once it moves
+  // (or goes to the trash with the rest).
+  const owner = await libraryGameIn(ctx, folder.handle, folder.rel);
+  if (owner) return frame({ ...s, note: danger(inLibraryText(owner)) });
 
   let taken;
   try {
@@ -364,32 +550,104 @@ async function runImport(s, ctx) {
     });
   }
 
+  const id = `import-${Date.now().toString(36)}`;
   const pending = {
-    version: 1,
+    version: 2,
+    id,
     title,
-    srcHandle: s.source.handle,
+    srcHandle: folder.handle,
     gameRel: plan.gameRel,
     wrapperRel: plan.wrapperRel,
     destHandle: location.handle,
     destName,
     programInGame: plan.programInGame,
     locationName: location.name,
+    whole: Boolean(folder.whole),
     startedAt: Date.now(),
   };
   await ctx.call("storage.set", { key: "pending", value: pending });
-  try {
-    await ctx.call("files.moveDir", { srcHandle: pending.srcHandle, srcRel: pending.gameRel, destHandle: pending.destHandle, destName });
-  } catch (e) {
-    // A copy between drives that was written but whose source could not be
-    // removed still put the whole game in place: that import goes on.
-    if (!(await exists(ctx, pending.destHandle, core.joinRel(destName, pending.programInGame)))) {
-      await ctx.call("storage.delete", { key: "pending" });
-      await log(ctx, "warn", `move failed: ${core.errorText(e)}`);
-      return frame({ ...s, note: danger(`The game could not be moved: ${core.errorText(e)}. Nothing was changed.`) });
+  s.move = { id, title, locationName: location.name, status: "moving", seen: false, phase: "", bytesDone: 0, bytesTotal: 0, filesDone: 0, filesTotal: 0 };
+  return {
+    ...frame(s),
+    effects: [
+      {
+        effect: "moveDir",
+        move_id: id,
+        src_handle: pending.srcHandle,
+        src_rel: pending.gameRel,
+        dest_handle: pending.destHandle,
+        dest_name: destName,
+        on_progress: "moveProgress",
+        on_done: "moveDone",
+      },
+      { effect: "schedule", delay_ms: MOVE_CHECK_MS, action: `moveCheck:${id}` },
+    ],
+  };
+}
+
+/** Heronite's report of the move under way: the bar moves on. */
+function moveProgress(s, msg) {
+  const m = s.move;
+  if (!m || msg.moveId !== m.id || m.status !== "moving") return {};
+  const n = (v) => Math.max(0, Number(v) || 0);
+  s.move = {
+    ...m,
+    seen: true,
+    phase: typeof msg.phase === "string" ? msg.phase : "",
+    bytesDone: n(msg.bytesDone),
+    bytesTotal: n(msg.bytesTotal),
+    filesDone: n(msg.filesDone),
+    filesTotal: n(msg.filesTotal),
+  };
+  return frame(s);
+}
+
+/** The move ended: the game is in place (one click adds it), or nothing changed. */
+async function moveDone(s, msg, ctx) {
+  const m = s.move;
+  if (!m || msg.moveId !== m.id || m.status !== "moving") return {};
+  const p = await stored(ctx, "pending");
+  const ours = p && p.id === m.id;
+  if (msg.ok !== true) {
+    // A copy between drives that was put in place but whose source could
+    // not be removed still put the whole game there: that import goes on.
+    const inPlace = ours && (await exists(ctx, p.destHandle, core.joinRel(p.destName, p.programInGame)));
+    if (!inPlace) {
+      if (ours) await ctx.call("storage.delete", { key: "pending" });
+      await log(ctx, "warn", `move failed: ${core.errorText(msg.error)}`);
+      return frame({ ...s, move: null, note: danger(`The game could not be moved: ${core.errorText(msg.error)}. Nothing was changed.`) });
     }
-    await log(ctx, "warn", `move reported "${core.errorText(e)}" but the game is in place`);
+    await log(ctx, "warn", `move reported "${core.errorText(msg.error)}" but the game is in place`);
   }
-  return await completeImport(s, pending, ctx);
+  s.move = { ...m, status: "moved", seen: true };
+  return frame(s);
+}
+
+/**
+ * A while after Finish, a move that has not said anything: if Heronite has
+ * not begun it (nothing at the destination, no copy under way), it never
+ * will (it carries out a move only for a click), and the import is undone.
+ */
+async function moveCheck(s, id, ctx) {
+  const m = s.move;
+  if (!m || m.id !== id || m.seen || m.status !== "moving") return {};
+  const p = await stored(ctx, "pending");
+  if (!p || p.id !== id) return {};
+  if (await exists(ctx, p.destHandle, p.destName)) return {};
+  if (await copyUnderWay(ctx, p)) return {};
+  await ctx.call("storage.delete", { key: "pending" });
+  await log(ctx, "warn", "the move did not start");
+  return frame({ ...s, move: null, note: warning("The move did not start, and nothing was changed. Click Finish to try again.") });
+}
+
+/** "Add to library" (or Finish) once the game is in place: a click, as adding a game needs. */
+async function addToLibrary(s, ctx) {
+  if (s.move?.status !== "moved") return frame(s);
+  const p = await stored(ctx, "pending");
+  if (!p || p.id !== s.move.id) {
+    return frame({ ...s, move: null, note: warning("That import has nothing left to finish.") });
+  }
+  return await completeImport(s, p, ctx);
 }
 
 /**
@@ -403,6 +661,7 @@ async function completeImport(s, p, ctx) {
     const added = await ctx.call("games.addLocal", {
       title: p.title,
       exePath: core.joinRel(p.destName, p.programInGame),
+      workDir: core.workDirOf(p.destName, p.programInGame),
       handleId: p.destHandle,
     });
     key = typeof added?.key === "string" ? added.key : null;
@@ -412,6 +671,7 @@ async function completeImport(s, p, ctx) {
     return frame({
       ...s,
       pending: null,
+      move: null,
       note: danger(
         `"${p.title}" was moved to ${p.locationName} (folder "${core.displayText(p.destName, 80)}") but could not be added to your library: ${core.errorText(e)}. Add it with Add game → Add manually.`,
       ),
@@ -471,7 +731,8 @@ async function waitForGame(ctx, key) {
  */
 async function checkPending(s, ctx) {
   const p = await stored(ctx, "pending");
-  if (!p || p.version !== 1 || typeof p.destHandle !== "string" || typeof p.destName !== "string") {
+  const known = p && (p.version === 1 || p.version === 2) && typeof p.destHandle === "string" && typeof p.destName === "string";
+  if (!known) {
     s.pending = null;
     if (p) await ctx.call("storage.delete", { key: "pending" });
     return;
@@ -484,13 +745,26 @@ async function checkPending(s, ctx) {
     s.pending = { ...info, status: "ready" };
     return;
   }
-  // Heronite copies between drives into a staging folder beside the target.
-  if (await exists(ctx, p.destHandle, `.heronite-move-${p.destName}.staging`)) {
+  if (await copyUnderWay(ctx, p)) {
     s.pending = { ...info, status: "moving" };
     return;
   }
   s.pending = null;
   await ctx.call("storage.delete", { key: "pending" });
+}
+
+/**
+ * Whether Heronite is still copying the pending import's game from another
+ * drive: its journal and staging folder sit beside the target until the
+ * copy is in place.
+ */
+async function copyUnderWay(ctx, p) {
+  try {
+    const entries = await ctx.call("files.list", { handle: p.destHandle, rel: "", depth: 1, max: LIST_CAP });
+    return (Array.isArray(entries) ? entries : []).some((e) => core.isMoveLeftover(e?.name, p.destName));
+  } catch {
+    return false;
+  }
 }
 
 async function finishPending(s, ctx) {
@@ -501,6 +775,33 @@ async function finishPending(s, ctx) {
   }
   const p = await stored(ctx, "pending");
   return await completeImport(s, p, ctx);
+}
+
+/**
+ * A game of the library whose program or install folder is in
+ * `(handle, rel)`: `{ key, title }`, or null (also when Heronite cannot tell).
+ */
+async function libraryGameIn(ctx, handle, rel) {
+  let keys;
+  try {
+    keys = await ctx.call("games.findByPath", { handle, rel });
+  } catch (e) {
+    await log(ctx, "debug", `looking for games in ${rel || "the folder"}: ${core.errorText(e)}`);
+    return null;
+  }
+  const key = Array.isArray(keys) ? keys.find((k) => typeof k === "string" && k) : null;
+  if (!key) return null;
+  let title = "";
+  try {
+    title = core.displayText((await ctx.call("games.get", { key }))?.title, 80);
+  } catch {
+    // Named without its title.
+  }
+  return { key, title: title || "A game" };
+}
+
+function inLibraryText(owner) {
+  return `"${owner.title}" in your library already runs from this folder. Moving it would break that game, so it is not imported again.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -520,18 +821,23 @@ function frame(s) {
 
 const BODIES = [downloadStep, programStep, storageStep];
 
+const BROWSE_BUTTON = { type: "button", label: "Browse for the program…", action: "browseProgram", icon: "file", variant: "ghost" };
+
 function downloadStep(s) {
   const body = [...noteNodes(s), ...pendingNodes(s)];
   if (!s.source) {
-    body.push({
-      type: "empty",
-      icon: "folder-open",
-      title: "Where do your games download to?",
-      detail:
-        "Choose the folder your downloads land in (often Downloads). Heronite remembers it. You can also set it in this extension's settings.",
-      actionLabel: "Choose folder…",
-      action: "chooseSource",
-    });
+    body.push(
+      {
+        type: "empty",
+        icon: "folder-open",
+        title: "Where do your games download to?",
+        detail:
+          "Choose the folder your downloads land in (often Downloads). Heronite remembers it. You can also set it in this extension's settings.",
+        actionLabel: "Choose folder…",
+        action: "chooseSource",
+      },
+      { type: "row", gap: "tight", children: [BROWSE_BUTTON] },
+    );
     return body;
   }
   if (s.scanning) {
@@ -549,6 +855,7 @@ function downloadStep(s) {
       { type: "text", text: `Looking in ${s.source.label}`, tone: "muted" },
       { type: "button", label: "Change folder…", action: "chooseSource", icon: "folder-open", variant: "ghost" },
       { type: "button", label: "Scan again", action: "rescan", icon: "refresh", variant: "ghost" },
+      BROWSE_BUTTON,
     ],
   });
   if (s.folders.length === 0) {
@@ -557,7 +864,7 @@ function downloadStep(s) {
       icon: "search",
       title: "No games found here",
       detail:
-        "Only folders with a program inside are listed (a Windows .exe, or a Linux game's launcher). If your game is somewhere else, choose that folder.",
+        "Only folders with a program inside are listed (a Windows .exe, or a Linux game's launcher). If your game is somewhere else, choose that folder, or browse for its program.",
       actionLabel: "Choose folder…",
       action: "chooseSource",
     });
@@ -570,15 +877,21 @@ function downloadStep(s) {
       items: s.folders.map((f, i) => ({
         id: `f${i}`,
         title: f.name,
-        subtitle: core.displayText(`${f.count} ${f.count === 1 ? "program" : "programs"} · ${f.sample}`, 300),
+        subtitle: core.displayText(folderSubtitle(f), 300),
         icon: i === s.folder ? "check-circle" : "folder",
-        tone: i === s.folder ? "accent" : "neutral",
-        ...(i === s.folder ? { badge: "Selected" } : {}),
+        tone: i === s.folder ? "accent" : f.inLibrary ? "muted" : "neutral",
+        ...(i === s.folder ? { badge: "Selected" } : f.inLibrary ? { badge: "In library" } : {}),
         action: `folder:${i}`,
       })),
     },
   );
   return body;
+}
+
+function folderSubtitle(f) {
+  if (f.whole) return `Chosen with Browse · ${f.sample} · moved whole`;
+  const programs = `${f.count} ${f.count === 1 ? "program" : "programs"} · ${f.sample}`;
+  return f.inLibrary ? `Already in your library as "${f.inLibrary}" · ${programs}` : programs;
 }
 
 function programStep(s) {
@@ -590,19 +903,23 @@ function programStep(s) {
       type: "empty",
       icon: "search",
       title: "No programs in this folder",
-      detail: "Go back and pick another folder.",
+      detail: "Go back and pick another folder, or browse for the game's program.",
+      actionLabel: "Browse for the program…",
+      action: "browseProgram",
     });
     return body;
   }
   body.push({
     type: "text",
-    text: `Pick the program that starts the game. The folder it sits in is what gets kept; anything else in "${folder.name}" goes to the trash.`,
+    text: folder.whole
+      ? "Pick the program that starts the game. The whole folder you browsed to is moved; nothing goes to the trash."
+      : `Pick the program that starts the game. The folder it sits in is what gets kept; anything else in "${folder.name}" goes to the trash.`,
   });
   body.push({
     type: "list",
     items: s.programs.map((p, i) => ({
       id: `p${i}`,
-      title: core.displayText(core.relativeTo(folder.rel, p.rel) ?? p.name, 120),
+      title: core.displayText(folder.whole ? p.rel : (core.relativeTo(folder.rel, p.rel) ?? p.name), 120),
       subtitle: [i === 0 ? "Suggested" : "", core.formatSize(p.size)].filter(Boolean).join(" · ") || undefined,
       icon: i === s.program ? "check-circle" : "file",
       tone: i === s.program ? "accent" : "neutral",
@@ -611,6 +928,11 @@ function programStep(s) {
     })),
   });
   body.push(
+    {
+      type: "row",
+      gap: "tight",
+      children: [{ ...BROWSE_BUTTON, label: "Browse for another program…" }],
+    },
     {
       type: "textInput",
       id: "title",
@@ -632,7 +954,8 @@ function programStep(s) {
 }
 
 function storageStep(s) {
-  const body = noteNodes(s);
+  if (s.move) return moveNodes(s);
+  const body = [...noteNodes(s), ...pendingNodes(s)];
   if (s.locations.length === 0) {
     body.push({
       type: "empty",
@@ -652,10 +975,13 @@ function storageStep(s) {
       items: s.locations.map((l, i) => ({
         id: `l${i}`,
         title: l.name,
-        subtitle: l.from === "settings" ? "A storage location from Settings" : "A folder you chose",
+        subtitle: core.displayText(
+          [l.from === "settings" ? "A storage location from Settings" : "A folder you chose", core.spaceText(l.space)].filter(Boolean).join(" · "),
+          300,
+        ),
         icon: i === s.location ? "check-circle" : "hard-drive",
         tone: i === s.location ? "accent" : "neutral",
-        ...(i === s.location ? { badge: "Selected" } : {}),
+        ...(i === s.location ? { badge: "Selected" } : core.tooBig(s.size, l.space) ? { badge: "Too full" } : {}),
         action: `location:${i}`,
       })),
     },
@@ -665,15 +991,58 @@ function storageStep(s) {
       children: [{ type: "button", label: "Use another folder…", action: "addLocation", icon: "folder-plus", variant: "ghost" }],
     },
   );
+  const location = s.locations[s.location];
+  if (location && core.tooBig(s.size, location.space)) {
+    body.push({
+      type: "banner",
+      tone: "warning",
+      text: core.displayText(
+        `The game takes ${core.sizeText(s.size)} and ${location.name} has ${core.formatSize(location.space.free)} free. If it is on another drive than the download, the move will stop for lack of room (nothing is lost).`,
+        1000,
+      ),
+    });
+  }
   const summary = summaryNode(s);
   if (summary) body.push(summary);
   body.push({
     type: "text",
     tone: "muted",
     size: "sm",
-    text: "Moving to another drive copies every file and can take a few minutes for a large game. Keep Heronite open until it is done.",
+    text: "Moving to another drive copies every file and can take a few minutes for a large game. The wizard shows how far it is.",
   });
   return body;
+}
+
+/** The Storage step while the game moves, and once it is in place. */
+function moveNodes(s) {
+  const m = s.move;
+  if (m.status === "moved") {
+    return [
+      ...noteNodes(s),
+      { type: "banner", tone: "success", text: core.displayText(`"${m.title}" is in ${m.locationName} now.`, 1000) },
+      { type: "text", text: "One more click adds it to your library and finishes the import." },
+      {
+        type: "row",
+        children: [{ type: "button", label: "Add to library", action: "addToLibrary", icon: "plus", variant: "primary" }],
+      },
+    ];
+  }
+  const fraction = core.moveFraction(m);
+  return [
+    ...noteNodes(s),
+    { type: "text", text: core.displayText(`Moving "${m.title}" to ${m.locationName}…`, 1000) },
+    {
+      type: "progress",
+      label: core.displayText(core.moveProgressText(m), 120),
+      ...(fraction === null ? { indeterminate: true } : { value: fraction }),
+    },
+    {
+      type: "text",
+      tone: "muted",
+      size: "sm",
+      text: "A move to another drive copies every file. You can close this window: the move goes on, and the importer offers to finish the import the next time you open it.",
+    },
+  ];
 }
 
 function summaryNode(s) {
@@ -681,7 +1050,7 @@ function summaryNode(s) {
   const program = s.programs[s.program];
   const location = s.locations[s.location];
   if (!folder || !program || !location) return null;
-  const plan = core.planImport(folder.rel, program.rel);
+  const plan = planOf(s);
   if (!plan) return null;
   const title = core.displayText(s.title, 120);
   const destName = core.destinationName(plan.gameRel, title, s.folderMode);
@@ -690,6 +1059,12 @@ function summaryNode(s) {
     editor: "The metadata editor opens",
     nothing: "Nothing else",
   }[s.after];
+  const size = s.size?.of === `${folder.handle}|${plan.gameRel}` ? core.sizeText(s.size) : "";
+  const trash = folder.whole
+    ? "Nothing: the folder you browsed to is moved whole"
+    : plan.wrapperRel
+      ? core.displayText(`What is left of "${plan.wrapperRel}"`, 300)
+      : "Nothing: the download is the game's folder";
   return {
     type: "section",
     title: "What happens",
@@ -699,13 +1074,9 @@ function summaryNode(s) {
         items: [
           { label: "Game", value: title || "(no name)" },
           { label: "Program", value: core.displayText(plan.programInGame, 300) },
-          { label: "Moved", value: core.displayText(`${plan.gameRel} → ${location.name} / ${destName}`, 600) },
-          {
-            label: "Trash",
-            value: plan.wrapperRel
-              ? core.displayText(`What is left of "${plan.wrapperRel}"`, 300)
-              : "Nothing: the download is the game's folder",
-          },
+          { label: "Moved", value: core.displayText(`${folder.whole ? folder.name : plan.gameRel} → ${location.name} / ${destName}`, 600) },
+          ...(size ? [{ label: "Size", value: size }] : []),
+          { label: "Trash", value: trash },
           { label: "Then", value: after },
         ],
       },
@@ -720,6 +1091,7 @@ function noteNodes(s) {
 function pendingNodes(s) {
   const p = s.pending;
   if (!p) return [];
+  const forget = (confirm) => ({ type: "button", label: "Forget it", action: "forgetPending", variant: "ghost", confirm });
   if (p.status === "moving") {
     return [
       {
@@ -728,7 +1100,14 @@ function pendingNodes(s) {
         title: "An import is still moving",
         children: [
           { type: "text", text: `"${p.title}" is still being copied to ${p.locationName}. Check again in a moment to add it to your library.` },
-          { type: "row", children: [{ type: "button", label: "Check again", action: "checkPending", icon: "refresh" }] },
+          {
+            type: "row",
+            gap: "tight",
+            children: [
+              { type: "button", label: "Check again", action: "checkPending", icon: "refresh" },
+              forget("If the copy goes on, the game ends up in its storage location without being added. Forget this import?"),
+            ],
+          },
         ],
       },
     ];
@@ -741,20 +1120,14 @@ function pendingNodes(s) {
       children: [
         {
           type: "text",
-          text: `"${p.title}" was moved to ${p.locationName} but is not in your library yet (a move between drives can outlast what Heronite lets one step take).`,
+          text: `"${p.title}" was moved to ${p.locationName} but is not in your library yet (the wizard was closed before it was added).`,
         },
         {
           type: "row",
           gap: "tight",
           children: [
             { type: "button", label: "Add it now", action: "finishPending", icon: "plus", variant: "primary" },
-            {
-              type: "button",
-              label: "Forget it",
-              action: "forgetPending",
-              variant: "ghost",
-              confirm: "The game's folder stays where it is, and it is not added. Forget this import?",
-            },
+            forget("The game's folder stays where it is, and it is not added. Forget this import?"),
           ],
         },
       ],
